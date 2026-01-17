@@ -1,0 +1,223 @@
+import Foundation
+import PhotoDedupCore
+
+/// Display modes for progress output.
+enum OutputMode {
+    /// Normal output with progress bar.
+    case normal
+
+    /// Verbose output showing per-file details.
+    case verbose
+
+    /// Quiet mode with minimal output.
+    case quiet
+}
+
+/// A utility for displaying progress in the terminal.
+///
+/// Provides a visual progress bar and percentage display that updates in place.
+/// Supports different output modes: normal, verbose, and quiet.
+final class ProgressDisplay {
+
+    // MARK: - Constants
+
+    /// Width of the progress bar in characters.
+    private let barWidth = 20
+
+    /// Character for filled portion of progress bar.
+    private let filledChar = "="
+
+    /// Character for empty portion of progress bar.
+    private let emptyChar = " "
+
+    /// Character for the progress bar "head".
+    private let headChar = ">"
+
+    // MARK: - Properties
+
+    /// The current output mode.
+    let outputMode: OutputMode
+
+    /// Whether we're outputting to a terminal (supports ANSI codes).
+    private let isTTY: Bool
+
+    /// Last printed line length (for clearing).
+    private var lastLineLength = 0
+
+    /// Last progress value to avoid redundant updates.
+    private var lastProgress: Double = -1
+
+    // MARK: - Initialization
+
+    /// Creates a new ProgressDisplay with the specified output mode.
+    ///
+    /// - Parameter outputMode: The display mode to use.
+    init(outputMode: OutputMode = .normal) {
+        self.outputMode = outputMode
+        self.isTTY = isatty(STDOUT_FILENO) == 1
+    }
+
+    // MARK: - Progress Display
+
+    /// Updates the progress display with the current scan progress.
+    ///
+    /// In quiet mode, nothing is displayed.
+    /// In verbose mode, shows detailed phase information.
+    /// In normal mode, shows a progress bar with percentage and counts.
+    ///
+    /// - Parameter progress: The current scan progress.
+    func update(progress: ScanProgress) {
+        switch outputMode {
+        case .quiet:
+            return
+
+        case .verbose:
+            displayVerbose(progress: progress)
+
+        case .normal:
+            displayNormal(progress: progress)
+        }
+    }
+
+    /// Displays verbose progress output.
+    private func displayVerbose(progress: ScanProgress) {
+        let phaseName = phaseName(for: progress.phase)
+        let percent = Formatting.formatPercent(progress.progress)
+        let processed = Formatting.formatNumber(progress.processedPhotos)
+        let total = Formatting.formatNumber(progress.totalPhotos)
+
+        let line = "[\(phaseName)] \(percent) - \(processed) / \(total) photos processed"
+
+        if isTTY {
+            clearLine()
+            print(line, terminator: "")
+            fflush(stdout)
+        } else {
+            print(line)
+        }
+
+        lastLineLength = line.count
+    }
+
+    /// Displays normal progress output with a progress bar.
+    private func displayNormal(progress: ScanProgress) {
+        // Only update if progress changed significantly (avoid flicker)
+        let progressPercent = (progress.progress * 100).rounded()
+        if progressPercent == (lastProgress * 100).rounded() && progress.phase != .complete {
+            return
+        }
+        lastProgress = progress.progress
+
+        let bar = renderProgressBar(progress.progress)
+        let percent = Formatting.formatPercent(progress.progress)
+        let processed = Formatting.formatNumber(progress.processedPhotos)
+        let total = Formatting.formatNumber(progress.totalPhotos)
+
+        let line = "[\(bar)] \(percent) (\(processed) / \(total) photos)"
+
+        if isTTY {
+            clearLine()
+            print(line, terminator: "")
+            fflush(stdout)
+        } else {
+            // Non-TTY: print on new lines periodically
+            if Int(progressPercent) % 10 == 0 {
+                print(line)
+            }
+        }
+
+        lastLineLength = line.count
+    }
+
+    /// Renders a progress bar string for the given progress value.
+    ///
+    /// - Parameter progress: A value between 0 and 1.
+    /// - Returns: A string like "========>           ".
+    private func renderProgressBar(_ progress: Double) -> String {
+        let filledCount = Int(Double(barWidth) * progress)
+        let emptyCount = barWidth - filledCount
+
+        var bar = String(repeating: filledChar, count: max(0, filledCount - 1))
+
+        if filledCount > 0 {
+            bar += headChar
+        }
+
+        bar += String(repeating: emptyChar, count: max(0, emptyCount))
+
+        return bar
+    }
+
+    /// Clears the current line in the terminal.
+    private func clearLine() {
+        if isTTY {
+            // Move to start of line and clear it
+            print("\r\u{001B}[K", terminator: "")
+        }
+    }
+
+    /// Moves to a new line after progress is complete.
+    func finish() {
+        if isTTY && lastLineLength > 0 {
+            print() // Move to new line
+        }
+        lastLineLength = 0
+        lastProgress = -1
+    }
+
+    // MARK: - Phase Names
+
+    /// Returns a human-readable name for a scan phase.
+    private func phaseName(for phase: ScanProgress.Phase) -> String {
+        switch phase {
+        case .hashing:
+            return "Hashing"
+        case .embedding:
+            return "Computing embeddings"
+        case .grouping:
+            return "Finding duplicates"
+        case .complete:
+            return "Complete"
+        }
+    }
+
+    // MARK: - Status Messages
+
+    /// Prints a status message.
+    ///
+    /// - Parameter message: The message to print.
+    func printStatus(_ message: String) {
+        guard outputMode != .quiet else { return }
+
+        if isTTY && lastLineLength > 0 {
+            clearLine()
+        }
+        print(message)
+        lastLineLength = 0
+    }
+
+    /// Prints an error message to stderr.
+    ///
+    /// - Parameter message: The error message to print.
+    func printError(_ message: String) {
+        // Always print errors, even in quiet mode
+        if isTTY && lastLineLength > 0 {
+            clearLine()
+        }
+        fputs("Error: \(message)\n", stderr)
+        lastLineLength = 0
+    }
+
+    /// Prints a verbose detail message.
+    ///
+    /// - Parameter message: The detail message to print.
+    func printVerbose(_ message: String) {
+        guard outputMode == .verbose else { return }
+
+        if isTTY && lastLineLength > 0 {
+            clearLine()
+        }
+        print("  \(message)")
+        lastLineLength = 0
+    }
+}

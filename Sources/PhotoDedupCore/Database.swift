@@ -1,0 +1,580 @@
+import Foundation
+import GRDB
+
+// MARK: - DatabaseManager
+
+/// Manages the SQLite database for storing photo metadata and duplicate detection results.
+///
+/// The DatabaseManager provides:
+/// - Singleton access via `shared` or injectable instance for testing
+/// - Database migrations using GRDB's migrator
+/// - CRUD operations for Photo, DuplicateGroup, GroupMember, and DeletionLogEntry
+/// - Performance indexes for duplicate detection queries
+public final class DatabaseManager: @unchecked Sendable {
+
+    // MARK: - Singleton
+
+    /// Shared singleton instance using the default database path.
+    public static let shared = DatabaseManager()
+
+    // MARK: - Properties
+
+    /// The database writer (DatabaseQueue or DatabasePool).
+    private var dbWriter: (any DatabaseWriter)?
+
+    /// Database file path.
+    private let databasePath: String
+
+    /// Whether the database is currently open.
+    public var isOpen: Bool {
+        dbWriter != nil
+    }
+
+    // MARK: - Initialization
+
+    /// Creates a DatabaseManager with the default path in Application Support.
+    public convenience init() {
+        let applicationSupport = FileManager.default.urls(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask
+        ).first!
+
+        let appDirectory = applicationSupport.appendingPathComponent("photo-dedup")
+        let dbPath = appDirectory.appendingPathComponent("index.db").path
+
+        self.init(databasePath: dbPath)
+    }
+
+    /// Creates a DatabaseManager with a custom database path.
+    /// - Parameter databasePath: The file path for the SQLite database.
+    public init(databasePath: String) {
+        self.databasePath = databasePath
+    }
+
+    // MARK: - Database Lifecycle
+
+    /// Opens the database, creating it if necessary, and runs migrations.
+    /// - Throws: Database errors if the database cannot be opened or migrated.
+    public func open() throws {
+        guard dbWriter == nil else { return }
+
+        // Create directory if needed
+        let directoryPath = (databasePath as NSString).deletingLastPathComponent
+        try FileManager.default.createDirectory(
+            atPath: directoryPath,
+            withIntermediateDirectories: true,
+            attributes: nil
+        )
+
+        // Open database
+        let configuration = Self.makeConfiguration()
+        let dbQueue = try DatabaseQueue(path: databasePath, configuration: configuration)
+
+        // Run migrations
+        try migrator.migrate(dbQueue)
+
+        self.dbWriter = dbQueue
+    }
+
+    /// Closes the database connection.
+    public func close() {
+        dbWriter = nil
+    }
+
+    /// Returns the database writer, throwing if not open.
+    private func writer() throws -> any DatabaseWriter {
+        guard let dbWriter = dbWriter else {
+            throw DatabaseError.databaseNotOpen
+        }
+        return dbWriter
+    }
+
+    // MARK: - Configuration
+
+    /// Creates a database configuration with appropriate settings.
+    public static func makeConfiguration(_ base: Configuration = Configuration()) -> Configuration {
+        var config = base
+
+        #if DEBUG
+        // Enable verbose debugging in DEBUG builds
+        config.publicStatementArguments = true
+        #endif
+
+        return config
+    }
+
+    // MARK: - Migrations
+
+    /// The DatabaseMigrator that defines the database schema.
+    private var migrator: DatabaseMigrator {
+        var migrator = DatabaseMigrator()
+
+        #if DEBUG
+        // Speed up development by nuking the database when migrations change
+        migrator.eraseDatabaseOnSchemaChange = true
+        #endif
+
+        migrator.registerMigration("v1_createTables") { db in
+            // Create photos table
+            try db.create(table: "photos") { t in
+                t.column("id", .text).primaryKey()
+                t.column("hash", .text)
+                t.column("embedding", .blob)
+                t.column("qualityScore", .double)
+                t.column("pixelCount", .integer)
+                t.column("fileSize", .integer)
+                t.column("createdAt", .datetime)
+                t.column("indexedAt", .datetime)
+            }
+
+            // Create duplicate_groups table
+            try db.create(table: "duplicate_groups") { t in
+                t.column("groupId", .integer).primaryKey()
+                t.column("mode", .text).notNull()
+                t.column("similarity", .double)
+                t.column("keeperId", .text)
+                t.column("createdAt", .datetime).notNull()
+            }
+
+            // Create group_members table
+            try db.create(table: "group_members") { t in
+                t.column("groupId", .integer).notNull()
+                t.column("photoId", .text).notNull()
+                t.column("isKeeper", .boolean).notNull().defaults(to: false)
+                t.primaryKey(["groupId", "photoId"])
+            }
+
+            // Create deletion_log table
+            try db.create(table: "deletion_log") { t in
+                t.column("photoId", .text).notNull()
+                t.column("deletedAt", .datetime).notNull()
+                t.column("groupId", .integer).notNull()
+            }
+
+            // Create indexes for performance
+            try db.create(index: "idx_photos_hash", on: "photos", columns: ["hash"])
+            try db.create(index: "idx_group_members_groupId", on: "group_members", columns: ["groupId"])
+        }
+
+        // Phase 16: Add new columns for Live Photos, RAW, and incomplete status
+        migrator.registerMigration("v2_addPhotoMetadata") { db in
+            // Add Live Photo flag
+            try db.alter(table: "photos") { t in
+                t.add(column: "isLivePhoto", .boolean).notNull().defaults(to: false)
+            }
+
+            // Add RAW flag
+            try db.alter(table: "photos") { t in
+                t.add(column: "isRAW", .boolean).notNull().defaults(to: false)
+            }
+
+            // Add incomplete flag (for iCloud download failures)
+            try db.alter(table: "photos") { t in
+                t.add(column: "isIncomplete", .boolean).notNull().defaults(to: false)
+            }
+
+            // Add thumbnail usage flag
+            try db.alter(table: "photos") { t in
+                t.add(column: "usedThumbnail", .boolean).notNull().defaults(to: false)
+            }
+
+            // Add paired photo ID (for RAW+JPEG pairs)
+            try db.alter(table: "photos") { t in
+                t.add(column: "pairedPhotoId", .text)
+            }
+        }
+
+        // Phase 16: Add scan_progress table for checkpoint persistence
+        migrator.registerMigration("v3_addScanCheckpoint") { db in
+            try db.create(table: "scan_checkpoint") { t in
+                t.column("id", .integer).primaryKey()
+                t.column("checkpointData", .text).notNull()
+                t.column("createdAt", .datetime).notNull()
+            }
+        }
+
+        return migrator
+    }
+}
+
+// MARK: - Database Errors
+
+/// Errors that can occur during database operations.
+public enum DatabaseError: Error, LocalizedError {
+    case databaseNotOpen
+    case photoNotFound(String)
+    case groupNotFound(Int64)
+
+    public var errorDescription: String? {
+        switch self {
+        case .databaseNotOpen:
+            return "Database is not open. Call open() first."
+        case .photoNotFound(let id):
+            return "Photo not found: \(id)"
+        case .groupNotFound(let id):
+            return "Duplicate group not found: \(id)"
+        }
+    }
+}
+
+// MARK: - Photo CRUD Operations
+
+extension DatabaseManager {
+
+    /// Saves a photo to the database (insert or update).
+    /// - Parameter photo: The photo to save.
+    public func savePhoto(_ photo: Photo) throws {
+        let db = try writer()
+        try db.write { db in
+            try photo.save(db)
+        }
+    }
+
+    /// Saves multiple photos to the database in a single transaction.
+    /// - Parameter photos: The photos to save.
+    public func savePhotos(_ photos: [Photo]) throws {
+        let db = try writer()
+        try db.write { db in
+            for photo in photos {
+                try photo.save(db)
+            }
+        }
+    }
+
+    /// Fetches a photo by its ID.
+    /// - Parameter id: The photo's localIdentifier.
+    /// - Returns: The photo if found, nil otherwise.
+    public func fetchPhoto(id: String) throws -> Photo? {
+        let db = try writer()
+        return try db.read { db in
+            try Photo.fetchOne(db, key: id)
+        }
+    }
+
+    /// Fetches all photos from the database.
+    /// - Returns: An array of all photos.
+    public func fetchAllPhotos() throws -> [Photo] {
+        let db = try writer()
+        return try db.read { db in
+            try Photo.fetchAll(db)
+        }
+    }
+
+    /// Fetches photos that have a specific hash value.
+    /// - Parameter hash: The SHA-256 hash to search for.
+    /// - Returns: An array of photos with the matching hash.
+    public func fetchPhotos(withHash hash: String) throws -> [Photo] {
+        let db = try writer()
+        return try db.read { db in
+            try Photo
+                .filter(Photo.Columns.hash == hash)
+                .fetchAll(db)
+        }
+    }
+
+    /// Deletes a photo from the database.
+    /// - Parameter id: The photo's localIdentifier.
+    /// - Returns: True if a photo was deleted, false otherwise.
+    @discardableResult
+    public func deletePhoto(id: String) throws -> Bool {
+        let db = try writer()
+        return try db.write { db in
+            try Photo.deleteOne(db, key: id)
+        }
+    }
+
+    /// Updates the hash for a photo.
+    /// - Parameters:
+    ///   - id: The photo's localIdentifier.
+    ///   - hash: The new SHA-256 hash value.
+    public func updatePhotoHash(id: String, hash: String) throws {
+        let db = try writer()
+        try db.write { db in
+            guard var photo = try Photo.fetchOne(db, key: id) else {
+                throw DatabaseError.photoNotFound(id)
+            }
+            photo.hash = hash
+            try photo.update(db)
+        }
+    }
+
+    /// Updates the embedding for a photo.
+    /// - Parameters:
+    ///   - id: The photo's localIdentifier.
+    ///   - embedding: The Vision framework feature vector.
+    public func updatePhotoEmbedding(id: String, embedding: Data) throws {
+        let db = try writer()
+        try db.write { db in
+            guard var photo = try Photo.fetchOne(db, key: id) else {
+                throw DatabaseError.photoNotFound(id)
+            }
+            photo.embedding = embedding
+            try photo.update(db)
+        }
+    }
+}
+
+// MARK: - DuplicateGroup CRUD Operations
+
+extension DatabaseManager {
+
+    /// Saves a duplicate group with its members to the database.
+    /// - Parameter group: The duplicate group to save (including members).
+    public func saveDuplicateGroup(_ group: DuplicateGroup) throws {
+        let db = try writer()
+        try db.write { db in
+            // Save the group
+            try group.save(db)
+
+            // Save all members
+            for member in group.members {
+                try member.save(db)
+            }
+        }
+    }
+
+    /// Saves multiple duplicate groups with their members.
+    /// - Parameter groups: The duplicate groups to save.
+    public func saveDuplicateGroups(_ groups: [DuplicateGroup]) throws {
+        let db = try writer()
+        try db.write { db in
+            for group in groups {
+                try group.save(db)
+                for member in group.members {
+                    try member.save(db)
+                }
+            }
+        }
+    }
+
+    /// Fetches all duplicate groups with their members.
+    /// - Returns: An array of duplicate groups, each populated with its members.
+    public func fetchAllDuplicateGroups() throws -> [DuplicateGroup] {
+        let db = try writer()
+        return try db.read { db in
+            var groups = try DuplicateGroup.fetchAll(db)
+
+            // Load members for each group
+            for i in groups.indices {
+                let members = try GroupMember
+                    .filter(GroupMember.Columns.groupId == groups[i].groupId)
+                    .fetchAll(db)
+                groups[i].members = members
+            }
+
+            return groups
+        }
+    }
+
+    /// Fetches a duplicate group by ID with its members.
+    /// - Parameter groupId: The group's ID.
+    /// - Returns: The duplicate group if found, nil otherwise.
+    public func fetchDuplicateGroup(id groupId: Int64) throws -> DuplicateGroup? {
+        let db = try writer()
+        return try db.read { db in
+            guard var group = try DuplicateGroup.fetchOne(db, key: groupId) else {
+                return nil
+            }
+
+            let members = try GroupMember
+                .filter(GroupMember.Columns.groupId == groupId)
+                .fetchAll(db)
+            group.members = members
+
+            return group
+        }
+    }
+
+    /// Deletes all duplicate groups and their members.
+    public func deleteAllDuplicateGroups() throws {
+        let db = try writer()
+        try db.write { db in
+            // Delete members first (no foreign key, but for data integrity)
+            try GroupMember.deleteAll(db)
+            try DuplicateGroup.deleteAll(db)
+        }
+    }
+
+    /// Updates the keeper for a duplicate group.
+    /// - Parameters:
+    ///   - groupId: The group's ID.
+    ///   - keeperId: The photo ID of the new keeper.
+    public func updateGroupKeeper(groupId: Int64, keeperId: String) throws {
+        let db = try writer()
+        try db.write { db in
+            // Update the group's keeperId
+            guard var group = try DuplicateGroup.fetchOne(db, key: groupId) else {
+                throw DatabaseError.groupNotFound(groupId)
+            }
+            group.keeperId = keeperId
+            try group.update(db)
+
+            // Update member isKeeper flags
+            let members = try GroupMember
+                .filter(GroupMember.Columns.groupId == groupId)
+                .fetchAll(db)
+
+            for var member in members {
+                let shouldBeKeeper = member.photoId == keeperId
+                if member.isKeeper != shouldBeKeeper {
+                    member.isKeeper = shouldBeKeeper
+                    try member.update(db)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - DeletionLogEntry CRUD Operations
+
+extension DatabaseManager {
+
+    /// Saves a deletion log entry to the database.
+    /// - Parameter entry: The deletion log entry to save.
+    public func saveDeletionLogEntry(_ entry: DeletionLogEntry) throws {
+        let db = try writer()
+        try db.write { db in
+            try entry.insert(db)
+        }
+    }
+
+    /// Saves multiple deletion log entries.
+    /// - Parameter entries: The deletion log entries to save.
+    public func saveDeletionLogEntries(_ entries: [DeletionLogEntry]) throws {
+        let db = try writer()
+        try db.write { db in
+            for entry in entries {
+                try entry.insert(db)
+            }
+        }
+    }
+
+    /// Fetches all deletion log entries.
+    /// - Returns: An array of all deletion log entries.
+    public func fetchAllDeletionLogEntries() throws -> [DeletionLogEntry] {
+        let db = try writer()
+        return try db.read { db in
+            try DeletionLogEntry.fetchAll(db)
+        }
+    }
+
+    /// Fetches deletion log entries for a specific group.
+    /// - Parameter groupId: The group's ID.
+    /// - Returns: An array of deletion log entries for the group.
+    public func fetchDeletionLogEntries(forGroup groupId: Int64) throws -> [DeletionLogEntry] {
+        let db = try writer()
+        return try db.read { db in
+            try DeletionLogEntry
+                .filter(DeletionLogEntry.Columns.groupId == groupId)
+                .fetchAll(db)
+        }
+    }
+}
+
+// MARK: - Checkpoint Operations
+
+extension DatabaseManager {
+
+    /// Saves a scan checkpoint to the database.
+    /// - Parameter checkpoint: The checkpoint to save.
+    public func saveCheckpoint(_ checkpoint: ScanCheckpoint) throws {
+        guard let json = checkpoint.toJSON() else {
+            throw DatabaseError.databaseNotOpen
+        }
+
+        let db = try writer()
+        try db.write { db in
+            // Delete any existing checkpoint
+            try db.execute(sql: "DELETE FROM scan_checkpoint")
+
+            // Insert new checkpoint
+            try db.execute(
+                sql: "INSERT INTO scan_checkpoint (id, checkpointData, createdAt) VALUES (1, ?, ?)",
+                arguments: [json, Date()]
+            )
+        }
+    }
+
+    /// Retrieves the saved scan checkpoint, if any.
+    /// - Returns: The checkpoint if one exists, nil otherwise.
+    public func fetchCheckpoint() throws -> ScanCheckpoint? {
+        let db = try writer()
+        return try db.read { db in
+            let row = try Row.fetchOne(db, sql: "SELECT checkpointData FROM scan_checkpoint WHERE id = 1")
+            guard let json = row?["checkpointData"] as? String else {
+                return nil
+            }
+            return ScanCheckpoint.fromJSON(json)
+        }
+    }
+
+    /// Deletes any saved checkpoint.
+    public func deleteCheckpoint() throws {
+        let db = try writer()
+        try db.write { db in
+            try db.execute(sql: "DELETE FROM scan_checkpoint")
+        }
+    }
+
+    /// Checks if there is a saved checkpoint.
+    /// - Returns: True if a checkpoint exists.
+    public func hasCheckpoint() throws -> Bool {
+        let db = try writer()
+        return try db.read { db in
+            let count = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM scan_checkpoint")
+            return (count ?? 0) > 0
+        }
+    }
+}
+
+// MARK: - Statistics
+
+extension DatabaseManager {
+
+    /// Returns statistics about the database contents.
+    public func statistics() throws -> DatabaseStatistics {
+        let db = try writer()
+        return try db.read { db in
+            let photoCount = try Photo.fetchCount(db)
+            let groupCount = try DuplicateGroup.fetchCount(db)
+            let memberCount = try GroupMember.fetchCount(db)
+            let deletionCount = try DeletionLogEntry.fetchCount(db)
+
+            return DatabaseStatistics(
+                photoCount: photoCount,
+                duplicateGroupCount: groupCount,
+                groupMemberCount: memberCount,
+                deletionLogCount: deletionCount
+            )
+        }
+    }
+}
+
+// MARK: - Database Statistics
+
+/// Statistics about the database contents.
+public struct DatabaseStatistics: Equatable {
+    /// Number of indexed photos.
+    public let photoCount: Int
+
+    /// Number of duplicate groups.
+    public let duplicateGroupCount: Int
+
+    /// Total number of group members.
+    public let groupMemberCount: Int
+
+    /// Number of deletion log entries.
+    public let deletionLogCount: Int
+
+    public init(
+        photoCount: Int,
+        duplicateGroupCount: Int,
+        groupMemberCount: Int,
+        deletionLogCount: Int
+    ) {
+        self.photoCount = photoCount
+        self.duplicateGroupCount = duplicateGroupCount
+        self.groupMemberCount = groupMemberCount
+        self.deletionLogCount = deletionLogCount
+    }
+}

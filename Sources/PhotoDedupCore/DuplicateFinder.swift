@@ -1,0 +1,969 @@
+import Foundation
+import Photos
+import os.log
+
+// MARK: - Duplicate Finder Errors
+
+/// Errors that can occur during duplicate finding operations.
+public enum DuplicateFinderError: Error, LocalizedError {
+    /// The requested detection mode is not yet implemented.
+    case modeNotImplemented(DetectionMode)
+
+    /// Photo library authorization was denied.
+    case authorizationDenied
+
+    /// The scan was cancelled.
+    case cancelled
+
+    /// Database operation failed.
+    case databaseError(String)
+
+    /// An unexpected error occurred.
+    case unexpected(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .modeNotImplemented(let mode):
+            return "Detection mode '\(mode.rawValue)' is not yet implemented"
+        case .authorizationDenied:
+            return "Photo library authorization was denied"
+        case .cancelled:
+            return "Scan was cancelled"
+        case .databaseError(let message):
+            return "Database error: \(message)"
+        case .unexpected(let message):
+            return "Unexpected error: \(message)"
+        }
+    }
+}
+
+// MARK: - Checkpoint Data
+
+/// Data stored at checkpoint for resume capability.
+public struct ScanCheckpoint: Codable, Equatable {
+    /// Photo IDs that have been processed (hashed).
+    public let processedPhotoIds: Set<String>
+
+    /// Hashes computed so far, keyed by photo ID.
+    public let computedHashes: [String: String]
+
+    /// Photo IDs that have been embedded (for full mode).
+    public let embeddedPhotoIds: Set<String>
+
+    /// The detection mode being used.
+    public let mode: DetectionMode
+
+    /// The current phase when checkpoint was created.
+    public let phase: ScanProgress.Phase
+
+    /// When the checkpoint was created.
+    public let timestamp: Date
+
+    public init(
+        processedPhotoIds: Set<String>,
+        computedHashes: [String: String],
+        embeddedPhotoIds: Set<String> = [],
+        mode: DetectionMode,
+        phase: ScanProgress.Phase = .hashing,
+        timestamp: Date = Date()
+    ) {
+        self.processedPhotoIds = processedPhotoIds
+        self.computedHashes = computedHashes
+        self.embeddedPhotoIds = embeddedPhotoIds
+        self.mode = mode
+        self.phase = phase
+        self.timestamp = timestamp
+    }
+
+    /// Serializes the checkpoint to a JSON string.
+    public func toJSON() -> String? {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(self) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    /// Deserializes a checkpoint from a JSON string.
+    public static func fromJSON(_ json: String) -> ScanCheckpoint? {
+        guard let data = json.data(using: .utf8) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(ScanCheckpoint.self, from: data)
+    }
+}
+
+// MARK: - Duplicate Finder
+
+/// Orchestrates the duplicate finding workflow for photo libraries.
+///
+/// The DuplicateFinder coordinates all the components needed to scan a photo library
+/// for duplicates:
+/// - PhotoLibraryManager: Fetches photos from the library
+/// - HashEngine: Computes SHA-256 hashes for exact duplicate detection
+/// - QualityScorer: Scores photos to determine which duplicate to keep
+/// - DatabaseManager: Persists scan results
+///
+/// ## Workflow
+/// 1. Request PhotoKit authorization if needed
+/// 2. Fetch all photos from the library
+/// 3. Compute hashes (with progress updates)
+/// 4. Group photos with identical hashes
+/// 5. Score each photo in each group
+/// 6. Select keeper for each group (highest quality)
+/// 7. Save results to database
+/// 8. Return summary
+///
+/// ## Usage
+/// ```swift
+/// let finder = DuplicateFinder()
+///
+/// let result = try await finder.scan(mode: .exact) { progress in
+///     print("Phase: \(progress.phase)")
+///     print("Progress: \(progress.progress * 100)%")
+/// }
+///
+/// print("Found \(result.duplicateGroupCount) duplicate groups")
+/// ```
+public final class DuplicateFinder: @unchecked Sendable {
+
+    // MARK: - Properties
+
+    /// The photo library manager for accessing photos.
+    private let photoLibrary: PhotoLibraryManager
+
+    /// The hash engine for computing SHA-256 hashes.
+    private let hashEngine: HashEngine
+
+    /// The similarity engine for computing visual similarity.
+    private let similarityEngine: SimilarityEngine
+
+    /// The quality scorer for determining which photo to keep.
+    private let qualityScorer: QualityScorer
+
+    /// The database manager for persisting results.
+    private let database: DatabaseManager
+
+    /// Logger for debugging and error reporting.
+    private let logger = Logger(subsystem: "com.photo-dedup", category: "DuplicateFinder")
+
+    /// Number of photos to process before saving a checkpoint.
+    /// Reduced to 50 for more frequent checkpointing.
+    public static let checkpointInterval = 50
+
+    /// Current checkpoint data for resume capability.
+    private var currentCheckpoint: ScanCheckpoint?
+
+    /// Flag indicating if the scan has been cancelled.
+    private var isCancelled = false
+
+    /// Error report for tracking issues during processing.
+    private var errorReport = ThreadSafeErrorReport()
+
+    // MARK: - Initialization
+
+    /// Creates a DuplicateFinder with the specified dependencies.
+    ///
+    /// - Parameters:
+    ///   - photoLibrary: The photo library manager (defaults to shared instance).
+    ///   - hashEngine: The hash engine (defaults to shared instance).
+    ///   - similarityEngine: The similarity engine (defaults to shared instance).
+    ///   - qualityScorer: The quality scorer (defaults to new instance).
+    ///   - database: The database manager (defaults to shared instance).
+    public init(
+        photoLibrary: PhotoLibraryManager = .shared,
+        hashEngine: HashEngine = .shared,
+        similarityEngine: SimilarityEngine = .shared,
+        qualityScorer: QualityScorer = QualityScorer(),
+        database: DatabaseManager = .shared
+    ) {
+        self.photoLibrary = photoLibrary
+        self.hashEngine = hashEngine
+        self.similarityEngine = similarityEngine
+        self.qualityScorer = qualityScorer
+        self.database = database
+    }
+
+    // MARK: - Public API
+
+    /// Scans the photo library for duplicates.
+    ///
+    /// This method performs a complete scan of the photo library using the specified
+    /// detection mode. Progress is reported via the callback.
+    ///
+    /// - Parameters:
+    ///   - mode: The detection mode to use (exact or full).
+    ///   - similarityThreshold: The threshold for visual similarity (0.0-1.0, default 0.95).
+    ///     Only used in full mode. Higher values mean stricter matching.
+    ///   - progressHandler: A callback for receiving progress updates.
+    /// - Returns: A summary of the scan results.
+    /// - Throws: `DuplicateFinderError` if the scan fails.
+    @MainActor
+    public func scan(
+        mode: DetectionMode,
+        similarityThreshold: Float = 0.95,
+        progressHandler: @escaping (ScanProgress) -> Void
+    ) async throws -> ScanResult {
+        return try await performScan(
+            mode: mode,
+            similarityThreshold: similarityThreshold,
+            checkpoint: nil,
+            progressHandler: progressHandler
+        )
+    }
+
+    /// Resumes a previously interrupted scan.
+    ///
+    /// This method continues a scan from where it left off using the checkpoint data.
+    /// Photos that were already processed will be skipped.
+    ///
+    /// - Parameters:
+    ///   - checkpointJSON: The checkpoint data as a JSON string (from ScanProgress.lastCheckpoint).
+    ///   - similarityThreshold: The threshold for visual similarity (0.0-1.0, default 0.95).
+    ///   - progressHandler: A callback for receiving progress updates.
+    /// - Returns: A summary of the scan results.
+    /// - Throws: `DuplicateFinderError` if the scan fails.
+    @MainActor
+    public func resumeScan(
+        from checkpointJSON: String?,
+        similarityThreshold: Float = 0.95,
+        progressHandler: @escaping (ScanProgress) -> Void
+    ) async throws -> ScanResult {
+        // Parse checkpoint if provided
+        let checkpoint: ScanCheckpoint?
+        if let json = checkpointJSON {
+            checkpoint = ScanCheckpoint.fromJSON(json)
+            if checkpoint == nil {
+                logger.warning("Failed to parse checkpoint JSON, starting fresh scan")
+            }
+        } else {
+            checkpoint = nil
+        }
+
+        return try await performScan(
+            mode: checkpoint?.mode ?? .exact,
+            similarityThreshold: similarityThreshold,
+            checkpoint: checkpoint,
+            progressHandler: progressHandler
+        )
+    }
+
+    /// Cancels any ongoing scan operation.
+    public func cancelScan() {
+        isCancelled = true
+    }
+
+    /// Checks if there is an incomplete scan that can be resumed.
+    ///
+    /// - Returns: True if a checkpoint exists from a previous interrupted scan.
+    public func hasIncompleteScan() -> Bool {
+        do {
+            if !database.isOpen {
+                try database.open()
+            }
+            return try database.hasCheckpoint()
+        } catch {
+            return false
+        }
+    }
+
+    /// Returns information about an incomplete scan.
+    ///
+    /// - Returns: A tuple with (checkpoint, description) or nil if no incomplete scan.
+    public func getIncompleteScanInfo() -> (checkpoint: ScanCheckpoint, description: String)? {
+        do {
+            if !database.isOpen {
+                try database.open()
+            }
+            guard let checkpoint = try database.fetchCheckpoint() else {
+                return nil
+            }
+
+            let processedCount = checkpoint.processedPhotoIds.count
+            let embeddedCount = checkpoint.embeddedPhotoIds.count
+            let phase = checkpoint.phase.rawValue
+            let mode = checkpoint.mode.rawValue
+
+            let description = "Found incomplete \(mode) scan: \(processedCount) photos hashed"
+                + (embeddedCount > 0 ? ", \(embeddedCount) embedded" : "")
+                + " (phase: \(phase))"
+
+            return (checkpoint, description)
+        } catch {
+            return nil
+        }
+    }
+
+    /// Clears any saved checkpoint.
+    public func clearCheckpoint() {
+        do {
+            if !database.isOpen {
+                try database.open()
+            }
+            try database.deleteCheckpoint()
+        } catch {
+            // Ignore errors
+        }
+    }
+
+    /// Returns the current error report.
+    public var currentErrorReport: ErrorReport {
+        errorReport.currentReport
+    }
+
+    // MARK: - Private Implementation
+
+    /// Performs the actual scan workflow.
+    @MainActor
+    private func performScan(
+        mode: DetectionMode,
+        similarityThreshold: Float,
+        checkpoint: ScanCheckpoint?,
+        progressHandler: @escaping (ScanProgress) -> Void
+    ) async throws -> ScanResult {
+        // Reset cancellation flag and error report
+        isCancelled = false
+        errorReport = ThreadSafeErrorReport()
+
+        let startTime = Date()
+
+        // Log scan start
+        SessionLogger.shared.logScanStart(mode: mode)
+        logger.info("Starting scan with mode: \(mode.rawValue)")
+
+        // Step 1: Request authorization
+        logger.info("Requesting photo library authorization")
+        try await photoLibrary.requestAuthorization()
+
+        // Step 2: Ensure database is open
+        if !database.isOpen {
+            do {
+                try database.open()
+            } catch {
+                throw DuplicateFinderError.databaseError(error.localizedDescription)
+            }
+        }
+
+        // Step 3: Fetch all photos
+        logger.info("Fetching photos from library")
+        let assets = try await photoLibrary.fetchAllPhotos()
+        let totalPhotos = assets.count
+
+        guard totalPhotos > 0 else {
+            // No photos to process
+            return ScanResult(
+                totalPhotos: 0,
+                duplicateGroupCount: 0,
+                duplicatePhotoCount: 0,
+                estimatedSavings: 0,
+                mode: mode,
+                similarityThreshold: mode == .full ? Double(similarityThreshold) : nil,
+                duration: Date().timeIntervalSince(startTime)
+            )
+        }
+
+        // Initialize progress - start at appropriate phase based on checkpoint
+        let startPhase: ScanProgress.Phase = checkpoint?.phase ?? .hashing
+        var progress = ScanProgress(
+            totalPhotos: totalPhotos,
+            processedPhotos: 0,
+            phase: startPhase,
+            startedAt: startTime
+        )
+        progressHandler(progress)
+
+        // Create asset lookup for efficient access
+        var assetDict: [String: PHAsset] = [:]
+        for asset in assets {
+            assetDict[asset.localIdentifier] = asset
+        }
+
+        // Step 4: Compute hashes (with resume support)
+        logger.info("Computing hashes for \(totalPhotos) photos")
+        var (hashes, photosDict, updatedProgress) = try await computeHashesWithCheckpoint(
+            assets: assets,
+            checkpoint: checkpoint,
+            mode: mode,
+            initialProgress: progress,
+            progressHandler: progressHandler
+        )
+        progress = updatedProgress
+
+        // Check for cancellation
+        if isCancelled {
+            throw DuplicateFinderError.cancelled
+        }
+
+        // Step 5: Find exact duplicate groups
+        progress.phase = .grouping
+        progressHandler(progress)
+
+        logger.info("Finding exact duplicate groups")
+        let exactDuplicateGroups = hashEngine.findDuplicatesByHash(hashes)
+        logger.info("Found \(exactDuplicateGroups.count) exact duplicate groups")
+
+        // Track which photos are in exact duplicate groups
+        var photosInExactGroups = Set<String>()
+        for group in exactDuplicateGroups {
+            for photoId in group {
+                photosInExactGroups.insert(photoId)
+            }
+        }
+
+        // Variables for visual similarity (full mode only)
+        var visualGroups: [[String]] = []
+        var visualSimilarities: [String: Float] = [:] // groupKey -> average similarity
+
+        // Step 6: Full mode - generate embeddings and find visual similarities
+        if mode == .full {
+            // Check for cancellation
+            if isCancelled {
+                throw DuplicateFinderError.cancelled
+            }
+
+            // Generate embeddings for photos not in exact duplicate groups
+            progress.phase = .embedding
+            progressHandler(progress)
+
+            logger.info("Generating embeddings for visual similarity detection")
+
+            let (embeddings, embeddedPhotosDict) = try await generateEmbeddingsWithCheckpoint(
+                assets: assets,
+                assetDict: assetDict,
+                photosDict: photosDict,
+                excludePhotoIds: photosInExactGroups,
+                checkpoint: checkpoint,
+                mode: mode,
+                initialProgress: progress,
+                progressHandler: progressHandler
+            )
+
+            // Update photosDict with embeddings
+            photosDict = embeddedPhotosDict
+
+            // Check for cancellation
+            if isCancelled {
+                throw DuplicateFinderError.cancelled
+            }
+
+            // Find visually similar photos
+            progress.phase = .grouping
+            progressHandler(progress)
+
+            logger.info("Finding visually similar photos with threshold \(similarityThreshold)")
+
+            let similarPairs = similarityEngine.findSimilarPairs(
+                embeddings: embeddings,
+                threshold: similarityThreshold
+            )
+
+            logger.info("Found \(similarPairs.count) similar pairs")
+
+            // Cluster similar photos into groups
+            visualGroups = similarityEngine.clusterSimilarPhotos(
+                pairs: similarPairs,
+                threshold: similarityThreshold
+            )
+
+            logger.info("Clustered into \(visualGroups.count) visual similarity groups")
+
+            // Calculate average similarity for each visual group
+            for (index, group) in visualGroups.enumerated() {
+                let groupKey = "visual_\(index)"
+                var totalSimilarity: Float = 0
+                var pairCount = 0
+
+                // Calculate average similarity between all pairs in the group
+                for pair in similarPairs {
+                    if group.contains(pair.0) && group.contains(pair.1) {
+                        totalSimilarity += pair.2
+                        pairCount += 1
+                    }
+                }
+
+                if pairCount > 0 {
+                    visualSimilarities[groupKey] = totalSimilarity / Float(pairCount)
+                } else {
+                    visualSimilarities[groupKey] = similarityThreshold
+                }
+            }
+        }
+
+        // Check for cancellation
+        if isCancelled {
+            throw DuplicateFinderError.cancelled
+        }
+
+        // Step 7: Process and merge groups
+        logger.info("Processing duplicate groups")
+
+        // Process exact duplicate groups
+        var allGroups: [DuplicateGroup] = try await processDuplicateGroups(
+            duplicateGroups: exactDuplicateGroups,
+            photosDict: photosDict,
+            mode: .exact,
+            startingGroupId: 1,
+            similarity: nil
+        )
+
+        // Process visual similarity groups (full mode only)
+        if mode == .full && !visualGroups.isEmpty {
+            // Filter out visual groups that overlap with exact groups
+            let filteredVisualGroups = filterVisualGroups(
+                visualGroups: visualGroups,
+                exactGroupPhotoIds: photosInExactGroups
+            )
+
+            let startingId = Int64(allGroups.count + 1)
+            for (index, group) in filteredVisualGroups.enumerated() {
+                let groupKey = "visual_\(index)"
+                let similarity = visualSimilarities[groupKey]
+
+                let processedGroups = try await processDuplicateGroups(
+                    duplicateGroups: [group],
+                    photosDict: photosDict,
+                    mode: .full,
+                    startingGroupId: startingId + Int64(index),
+                    similarity: similarity != nil ? Double(similarity!) : Double(similarityThreshold)
+                )
+                allGroups.append(contentsOf: processedGroups)
+            }
+        }
+
+        // Step 8: Clear old groups and save new results
+        logger.info("Saving results to database")
+        try database.deleteAllDuplicateGroups()
+
+        if !allGroups.isEmpty {
+            try database.saveDuplicateGroups(allGroups)
+        }
+
+        // Save photos with hashes and embeddings
+        let photosToSave = Array(photosDict.values)
+        try database.savePhotos(photosToSave)
+
+        // Step 9: Calculate summary statistics
+        let duplicatePhotoCount = allGroups.reduce(0) { $0 + ($1.members.count - 1) }
+        let estimatedSavings = calculateEstimatedSavings(groups: allGroups, photosDict: photosDict)
+
+        // Mark complete
+        progress.phase = .complete
+        progress.processedPhotos = totalPhotos
+        progress.lastCheckpoint = nil // Clear checkpoint on completion
+        progressHandler(progress)
+
+        let duration = Date().timeIntervalSince(startTime)
+        logger.info("Scan completed in \(duration) seconds")
+
+        // Clear any saved checkpoint since scan completed successfully
+        try? database.deleteCheckpoint()
+
+        let result = ScanResult(
+            totalPhotos: totalPhotos,
+            duplicateGroupCount: allGroups.count,
+            duplicatePhotoCount: duplicatePhotoCount,
+            estimatedSavings: estimatedSavings,
+            mode: mode,
+            similarityThreshold: mode == .full ? Double(similarityThreshold) : nil,
+            duration: duration
+        )
+
+        // Log completion
+        SessionLogger.shared.logScanComplete(result: result)
+
+        // Log any errors that occurred
+        let report = errorReport.currentReport
+        if report.hasErrors {
+            SessionLogger.shared.warning("Scan completed with errors: \(report.summary)")
+        }
+
+        return result
+    }
+
+    /// Filters visual groups to exclude photos that are already in exact duplicate groups.
+    private func filterVisualGroups(
+        visualGroups: [[String]],
+        exactGroupPhotoIds: Set<String>
+    ) -> [[String]] {
+        return visualGroups.compactMap { group in
+            // Filter out photos that are in exact groups
+            let filteredGroup = group.filter { !exactGroupPhotoIds.contains($0) }
+
+            // Only return groups with 2+ members
+            return filteredGroup.count >= 2 ? filteredGroup : nil
+        }
+    }
+
+    /// Computes hashes for all assets, supporting checkpoint/resume.
+    private func computeHashesWithCheckpoint(
+        assets: [PHAsset],
+        checkpoint: ScanCheckpoint?,
+        mode: DetectionMode,
+        initialProgress: ScanProgress,
+        progressHandler: @escaping (ScanProgress) -> Void
+    ) async throws -> ([String: String], [String: Photo], ScanProgress) {
+        // Initialize with checkpoint data if available
+        var hashes = checkpoint?.computedHashes ?? [:]
+        let processedIds = checkpoint?.processedPhotoIds ?? Set<String>()
+        var photosDict: [String: Photo] = [:]
+        var progress = initialProgress
+
+        // Create Photo models for all assets
+        for asset in assets {
+            let photo = photoLibrary.createPhotoModel(from: asset)
+            photosDict[photo.id] = photo
+        }
+
+        // Filter to unprocessed assets
+        let assetsToProcess = assets.filter { !processedIds.contains($0.localIdentifier) }
+
+        if !assetsToProcess.isEmpty {
+            logger.info("Processing \(assetsToProcess.count) photos (\(processedIds.count) already processed)")
+
+            // Track progress state for checkpoint creation
+            let progressState = HashProgressState(
+                startTime: initialProgress.startedAt,
+                totalPhotos: initialProgress.totalPhotos,
+                previouslyProcessedCount: processedIds.count,
+                previousHashes: hashes,
+                assetsToProcess: assetsToProcess,
+                mode: mode
+            )
+
+            // Compute hashes with progress tracking
+            let newHashes = try await hashEngine.computeHashes(
+                for: assetsToProcess,
+                using: photoLibrary
+            ) { [weak self] completed, total in
+                guard let self = self else { return }
+
+                // Update progress
+                let totalProcessed = progressState.previouslyProcessedCount + completed
+                var currentProgress = ScanProgress(
+                    totalPhotos: progressState.totalPhotos,
+                    processedPhotos: totalProcessed,
+                    phase: .hashing,
+                    startedAt: progressState.startTime,
+                    estimatedCompletion: self.estimateCompletion(
+                        startTime: progressState.startTime,
+                        processed: totalProcessed,
+                        total: progressState.totalPhotos
+                    )
+                )
+
+                // Create checkpoint periodically
+                if completed > 0 && completed % Self.checkpointInterval == 0 {
+                    let checkpointData = progressState.createCheckpoint(completedCount: completed)
+                    currentProgress.lastCheckpoint = checkpointData.toJSON()
+                }
+
+                progressHandler(currentProgress)
+            }
+
+            // Merge new hashes
+            hashes.merge(newHashes) { _, new in new }
+
+            // Update final progress
+            progress.processedPhotos = assets.count
+        } else {
+            logger.info("All \(assets.count) photos already processed from checkpoint")
+            progress.processedPhotos = assets.count
+            progressHandler(progress)
+        }
+
+        // Update photos with their hashes
+        for (photoId, hash) in hashes {
+            photosDict[photoId]?.hash = hash
+        }
+
+        return (hashes, photosDict, progress)
+    }
+
+    /// Generates embeddings for photos, supporting checkpoint/resume and incremental processing.
+    private func generateEmbeddingsWithCheckpoint(
+        assets: [PHAsset],
+        assetDict: [String: PHAsset],
+        photosDict: [String: Photo],
+        excludePhotoIds: Set<String>,
+        checkpoint: ScanCheckpoint?,
+        mode: DetectionMode,
+        initialProgress: ScanProgress,
+        progressHandler: @escaping (ScanProgress) -> Void
+    ) async throws -> ([String: Data], [String: Photo]) {
+        var embeddingsDict: [String: Data] = [:]
+        var updatedPhotosDict = photosDict
+        _ = initialProgress  // Progress is tracked via progressHandler callbacks
+
+        // Get photos that already have embeddings from the database (incremental processing)
+        let existingPhotos = try database.fetchAllPhotos()
+        var existingEmbeddings: [String: Data] = [:]
+        for photo in existingPhotos {
+            if let embedding = photo.embedding {
+                existingEmbeddings[photo.id] = embedding
+            }
+        }
+
+        // Get embedded IDs from checkpoint
+        let checkpointEmbeddedIds = checkpoint?.embeddedPhotoIds ?? Set<String>()
+
+        // Determine which photos need embedding
+        // Exclude: photos in exact groups, photos with existing embeddings, photos already embedded in this session
+        let photosNeedingEmbedding = assets.filter { asset in
+            let id = asset.localIdentifier
+            return !excludePhotoIds.contains(id) &&
+                   existingEmbeddings[id] == nil &&
+                   !checkpointEmbeddedIds.contains(id)
+        }
+
+        // Add existing embeddings to result
+        for (id, embedding) in existingEmbeddings {
+            if !excludePhotoIds.contains(id) {
+                embeddingsDict[id] = embedding
+                updatedPhotosDict[id]?.embedding = embedding
+            }
+        }
+
+        // If there are photos to embed
+        if !photosNeedingEmbedding.isEmpty {
+            let totalToEmbed = photosNeedingEmbedding.count
+            logger.info("Generating embeddings for \(totalToEmbed) photos (\(existingEmbeddings.count) already have embeddings)")
+
+            // Track progress state for checkpoint creation
+            let embeddingState = EmbeddingProgressState(
+                startTime: initialProgress.startedAt,
+                totalPhotos: initialProgress.totalPhotos,
+                totalToEmbed: totalToEmbed,
+                previouslyEmbeddedIds: checkpointEmbeddedIds,
+                assetsToEmbed: photosNeedingEmbedding,
+                mode: mode,
+                computedHashes: photosDict.compactMapValues { $0.hash }
+            )
+
+            // Generate embeddings with progress tracking
+            let newEmbeddings = try await similarityEngine.generateEmbeddings(
+                for: photosNeedingEmbedding,
+                using: photoLibrary
+            ) { [weak self] completed, total in
+                guard let self = self else { return }
+
+                // Update progress
+                var currentProgress = ScanProgress(
+                    totalPhotos: embeddingState.totalPhotos,
+                    processedPhotos: embeddingState.totalPhotos, // Hashing complete
+                    phase: .embedding,
+                    startedAt: embeddingState.startTime,
+                    estimatedCompletion: self.estimateCompletion(
+                        startTime: embeddingState.startTime,
+                        processed: completed,
+                        total: total
+                    )
+                )
+
+                // Create checkpoint periodically
+                if completed > 0 && completed % Self.checkpointInterval == 0 {
+                    let checkpointData = embeddingState.createCheckpoint(completedCount: completed)
+                    currentProgress.lastCheckpoint = checkpointData.toJSON()
+                }
+
+                progressHandler(currentProgress)
+            }
+
+            // Add new embeddings to result
+            for (id, embedding) in newEmbeddings {
+                embeddingsDict[id] = embedding
+                updatedPhotosDict[id]?.embedding = embedding
+            }
+
+            logger.info("Generated \(newEmbeddings.count) new embeddings")
+        } else {
+            logger.info("All photos already have embeddings or are in exact duplicate groups")
+        }
+
+        return (embeddingsDict, updatedPhotosDict)
+    }
+
+    /// Helper class to track hash progress state for checkpoint creation.
+    private final class HashProgressState: @unchecked Sendable {
+        let startTime: Date
+        let totalPhotos: Int
+        let previouslyProcessedCount: Int
+        let previousHashes: [String: String]
+        let assetsToProcess: [PHAsset]
+        let mode: DetectionMode
+
+        init(
+            startTime: Date,
+            totalPhotos: Int,
+            previouslyProcessedCount: Int,
+            previousHashes: [String: String],
+            assetsToProcess: [PHAsset],
+            mode: DetectionMode
+        ) {
+            self.startTime = startTime
+            self.totalPhotos = totalPhotos
+            self.previouslyProcessedCount = previouslyProcessedCount
+            self.previousHashes = previousHashes
+            self.assetsToProcess = assetsToProcess
+            self.mode = mode
+        }
+
+        func createCheckpoint(completedCount: Int) -> ScanCheckpoint {
+            // Build processed IDs from completed assets
+            var processedIds = Set(previousHashes.keys)
+            for i in 0..<min(completedCount, assetsToProcess.count) {
+                processedIds.insert(assetsToProcess[i].localIdentifier)
+            }
+
+            return ScanCheckpoint(
+                processedPhotoIds: processedIds,
+                computedHashes: previousHashes,  // Note: new hashes not available until completion
+                embeddedPhotoIds: [],
+                mode: mode,
+                phase: .hashing
+            )
+        }
+    }
+
+    /// Helper class to track embedding progress state for checkpoint creation.
+    private final class EmbeddingProgressState: @unchecked Sendable {
+        let startTime: Date
+        let totalPhotos: Int
+        let totalToEmbed: Int
+        let previouslyEmbeddedIds: Set<String>
+        let assetsToEmbed: [PHAsset]
+        let mode: DetectionMode
+        let computedHashes: [String: String]
+
+        init(
+            startTime: Date,
+            totalPhotos: Int,
+            totalToEmbed: Int,
+            previouslyEmbeddedIds: Set<String>,
+            assetsToEmbed: [PHAsset],
+            mode: DetectionMode,
+            computedHashes: [String: String]
+        ) {
+            self.startTime = startTime
+            self.totalPhotos = totalPhotos
+            self.totalToEmbed = totalToEmbed
+            self.previouslyEmbeddedIds = previouslyEmbeddedIds
+            self.assetsToEmbed = assetsToEmbed
+            self.mode = mode
+            self.computedHashes = computedHashes
+        }
+
+        func createCheckpoint(completedCount: Int) -> ScanCheckpoint {
+            // Build embedded IDs from completed assets
+            var embeddedIds = previouslyEmbeddedIds
+            for i in 0..<min(completedCount, assetsToEmbed.count) {
+                embeddedIds.insert(assetsToEmbed[i].localIdentifier)
+            }
+
+            // All photos should be processed (hashed) at this point
+            let allProcessedIds = Set(computedHashes.keys)
+
+            return ScanCheckpoint(
+                processedPhotoIds: allProcessedIds,
+                computedHashes: computedHashes,
+                embeddedPhotoIds: embeddedIds,
+                mode: mode,
+                phase: .embedding
+            )
+        }
+    }
+
+    /// Processes duplicate groups: scores photos and selects keepers.
+    ///
+    /// - Parameters:
+    ///   - duplicateGroups: Array of arrays of photo IDs, each inner array is a group.
+    ///   - photosDict: Dictionary mapping photo IDs to Photo objects.
+    ///   - mode: The detection mode (exact or full).
+    ///   - startingGroupId: The starting group ID for assignment.
+    ///   - similarity: The similarity score for the group (nil for exact matches).
+    /// - Returns: Array of processed DuplicateGroup objects.
+    private func processDuplicateGroups(
+        duplicateGroups: [[String]],
+        photosDict: [String: Photo],
+        mode: DetectionMode,
+        startingGroupId: Int64,
+        similarity: Double?
+    ) async throws -> [DuplicateGroup] {
+        var groups: [DuplicateGroup] = []
+        groups.reserveCapacity(duplicateGroups.count)
+
+        for (index, photoIds) in duplicateGroups.enumerated() {
+            let groupId = startingGroupId + Int64(index)
+
+            // Get photos for this group
+            var groupPhotos = photoIds.compactMap { photosDict[$0] }
+
+            // Score each photo
+            let scores = await qualityScorer.scorePhotos(groupPhotos, using: photoLibrary)
+
+            // Update photos with scores
+            for i in groupPhotos.indices {
+                groupPhotos[i].qualityScore = scores[groupPhotos[i].id]
+            }
+
+            // Select keeper (highest quality)
+            let keeper = qualityScorer.selectKeeper(from: groupPhotos)
+            let keeperId = keeper?.id
+
+            // Create group members
+            let members = photoIds.map { photoId in
+                GroupMember(
+                    groupId: groupId,
+                    photoId: photoId,
+                    isKeeper: photoId == keeperId
+                )
+            }
+
+            // Create the duplicate group
+            let group = DuplicateGroup(
+                groupId: groupId,
+                mode: mode,
+                similarity: similarity,
+                keeperId: keeperId,
+                createdAt: Date(),
+                members: members
+            )
+
+            groups.append(group)
+        }
+
+        return groups
+    }
+
+    /// Calculates the estimated storage savings from deleting duplicates.
+    private func calculateEstimatedSavings(
+        groups: [DuplicateGroup],
+        photosDict: [String: Photo]
+    ) -> Int64 {
+        var totalSavings: Int64 = 0
+
+        for group in groups {
+            for member in group.duplicatesToDelete {
+                if let photo = photosDict[member.photoId],
+                   let fileSize = photo.fileSize {
+                    totalSavings += fileSize
+                }
+            }
+        }
+
+        return totalSavings
+    }
+
+    /// Estimates completion time based on current progress.
+    private func estimateCompletion(
+        startTime: Date,
+        processed: Int,
+        total: Int
+    ) -> Date? {
+        guard processed > 0 && processed < total else { return nil }
+
+        let elapsed = Date().timeIntervalSince(startTime)
+        let rate = Double(processed) / elapsed
+        let remaining = Double(total - processed) / rate
+
+        return Date().addingTimeInterval(remaining)
+    }
+}
