@@ -857,10 +857,17 @@ public final class DuplicateFinder: @unchecked Sendable {
             }
         }
 
+        // Count embeddings that will be used (cached embeddings not in excluded groups)
+        let cachedEmbeddingCount = existingEmbeddings.keys.filter { !excludePhotoIds.contains($0) }.count
+
         // If there are photos to embed
         if !photosNeedingEmbedding.isEmpty {
             let totalToEmbed = photosNeedingEmbedding.count
-            logger.info("Generating embeddings for \(totalToEmbed) photos (\(existingEmbeddings.count) already have embeddings)")
+            logger.info("Generating embeddings for \(totalToEmbed) photos (\(cachedEmbeddingCount) already have embeddings)")
+
+            // Base count: photos that don't need new embedding work
+            // (photos in exact groups or with cached embeddings)
+            let baseProcessedCount = initialProgress.totalPhotos - totalToEmbed
 
             // Track progress state for checkpoint creation
             let embeddingState = EmbeddingProgressState(
@@ -880,17 +887,20 @@ public final class DuplicateFinder: @unchecked Sendable {
             ) { [weak self] completed, total in
                 guard let self = self else { return }
 
-                // Update progress
+                // Update progress incrementally (similar to hashing)
+                let totalProcessed = baseProcessedCount + completed
                 var currentProgress = ScanProgress(
                     totalPhotos: embeddingState.totalPhotos,
-                    processedPhotos: embeddingState.totalPhotos, // Hashing complete
+                    processedPhotos: totalProcessed,
                     phase: .embedding,
                     startedAt: embeddingState.startTime,
                     estimatedCompletion: self.estimateCompletion(
                         startTime: embeddingState.startTime,
                         processed: completed,
                         total: total
-                    )
+                    ),
+                    cachedEmbeddingCount: cachedEmbeddingCount,
+                    newEmbeddingCount: totalToEmbed
                 )
 
                 // Create checkpoint periodically

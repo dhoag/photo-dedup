@@ -319,6 +319,12 @@ public struct ScanProgress: Codable, Equatable {
     /// Number of photos that need new hashes (incremental scan)
     public var newHashCount: Int = 0
 
+    /// Number of photos with cached embeddings (incremental scan)
+    public var cachedEmbeddingCount: Int = 0
+
+    /// Number of photos that need new embeddings (incremental scan)
+    public var newEmbeddingCount: Int = 0
+
     public enum Phase: String, Codable {
         case loading    // Fetching photos from library
         case hashing
@@ -344,7 +350,9 @@ public struct ScanProgress: Codable, Equatable {
         estimatedCompletion: Date? = nil,
         lastCheckpoint: String? = nil,
         cachedHashCount: Int = 0,
-        newHashCount: Int = 0
+        newHashCount: Int = 0,
+        cachedEmbeddingCount: Int = 0,
+        newEmbeddingCount: Int = 0
     ) {
         self.totalPhotos = totalPhotos
         self.processedPhotos = processedPhotos
@@ -354,6 +362,8 @@ public struct ScanProgress: Codable, Equatable {
         self.lastCheckpoint = lastCheckpoint
         self.cachedHashCount = cachedHashCount
         self.newHashCount = newHashCount
+        self.cachedEmbeddingCount = cachedEmbeddingCount
+        self.newEmbeddingCount = newEmbeddingCount
     }
 }
 

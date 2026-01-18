@@ -98,10 +98,13 @@ final class ProgressDisplay {
             handlePhaseChange(to: progress.phase, progress: progress)
         }
 
-        // Update cache counts for summary
-        if progress.cachedHashCount > 0 || progress.newHashCount > 0 {
+        // Update cache counts for summary based on phase
+        if progress.phase == .hashing && (progress.cachedHashCount > 0 || progress.newHashCount > 0) {
             phaseCachedCount = progress.cachedHashCount
             phaseNewCount = progress.newHashCount
+        } else if progress.phase == .embedding && (progress.cachedEmbeddingCount > 0 || progress.newEmbeddingCount > 0) {
+            phaseCachedCount = progress.cachedEmbeddingCount
+            phaseNewCount = progress.newEmbeddingCount
         }
 
         let phaseName = phaseName(for: progress.phase)
@@ -115,6 +118,13 @@ final class ProgressDisplay {
         if progress.phase == .hashing && (progress.cachedHashCount > 0 || progress.newHashCount > 0) {
             let cached = Formatting.formatNumber(progress.cachedHashCount)
             let newCount = Formatting.formatNumber(progress.newHashCount)
+            line += " (cached: \(cached), new: \(newCount))"
+        }
+
+        // Add cache info during embedding phase if we have incremental data
+        if progress.phase == .embedding && (progress.cachedEmbeddingCount > 0 || progress.newEmbeddingCount > 0) {
+            let cached = Formatting.formatNumber(progress.cachedEmbeddingCount)
+            let newCount = Formatting.formatNumber(progress.newEmbeddingCount)
             line += " (cached: \(cached), new: \(newCount))"
         }
 
@@ -136,10 +146,13 @@ final class ProgressDisplay {
             handlePhaseChange(to: progress.phase, progress: progress)
         }
 
-        // Update cache counts for summary
-        if progress.cachedHashCount > 0 || progress.newHashCount > 0 {
+        // Update cache counts for summary based on phase
+        if progress.phase == .hashing && (progress.cachedHashCount > 0 || progress.newHashCount > 0) {
             phaseCachedCount = progress.cachedHashCount
             phaseNewCount = progress.newHashCount
+        } else if progress.phase == .embedding && (progress.cachedEmbeddingCount > 0 || progress.newEmbeddingCount > 0) {
+            phaseCachedCount = progress.cachedEmbeddingCount
+            phaseNewCount = progress.newEmbeddingCount
         }
 
         // Only update if progress changed significantly (avoid flicker)
@@ -184,8 +197,8 @@ final class ProgressDisplay {
 
             var completionLine = "[\(phaseName(for: oldPhase))] Complete - \(durationStr)"
 
-            // Add cache summary for hashing phase
-            if oldPhase == .hashing && (phaseCachedCount > 0 || phaseNewCount > 0) {
+            // Add cache summary for hashing or embedding phase
+            if (oldPhase == .hashing || oldPhase == .embedding) && (phaseCachedCount > 0 || phaseNewCount > 0) {
                 let cached = Formatting.formatNumber(phaseCachedCount)
                 let newCount = Formatting.formatNumber(phaseNewCount)
                 completionLine += " (cached: \(cached), computed: \(newCount))"
@@ -253,8 +266,8 @@ final class ProgressDisplay {
 
             var completionLine = "[\(phaseName(for: oldPhase))] Complete - \(durationStr)"
 
-            // Add cache summary for hashing phase
-            if oldPhase == .hashing && (phaseCachedCount > 0 || phaseNewCount > 0) {
+            // Add cache summary for hashing or embedding phase
+            if (oldPhase == .hashing || oldPhase == .embedding) && (phaseCachedCount > 0 || phaseNewCount > 0) {
                 let cached = Formatting.formatNumber(phaseCachedCount)
                 let newCount = Formatting.formatNumber(phaseNewCount)
                 completionLine += " (cached: \(cached), computed: \(newCount))"
