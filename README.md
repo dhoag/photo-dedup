@@ -18,7 +18,9 @@ swift build
 .build/debug/photo-dedup clean --dry-run
 
 # GUI
-open .build/debug/PhotoDedupApp.app
+# You need a full bundle build in order to access the photo library
+xcodebuild -project PhotoDedupApp.xcodeproj -scheme PhotoDedupApp -configuration Debug -derivedDataPath .xcode-build build
+open .xcode-build/Build/Products/Debug/PhotoDedupApp.app
 
 # Documentation
 
@@ -286,7 +288,14 @@ The native macOS GUI application provides:
 # Build the app
 swift build --product PhotoDedupApp
 
-# Or open in Xcode
+# Run the binary directly (SwiftPM does not produce a .app bundle)
+.build/debug/PhotoDedupApp
+
+# Build a .app bundle from the command line
+xcodebuild -project PhotoDedupApp.xcodeproj -scheme PhotoDedupApp -configuration Debug -derivedDataPath ./.xcode-build build
+open ./.xcode-build/Build/Products/Debug/PhotoDedupApp.app
+
+# Or open in Xcode to build a .app bundle
 open Package.swift
 ```
 

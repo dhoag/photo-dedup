@@ -16,6 +16,10 @@ let package = Package(
             name: "photo-dedup",
             targets: ["photo-dedup"]
         ),
+        .executable(
+            name: "PhotoDedupApp",
+            targets: ["PhotoDedupApp"]
+        ),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.3.0"),

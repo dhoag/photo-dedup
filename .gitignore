@@ -33,6 +33,7 @@ Package.resolved
 .swiftpm
 
 .build/
+.xcode-build
 
 # CocoaPods
 #
