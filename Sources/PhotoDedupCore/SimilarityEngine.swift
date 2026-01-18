@@ -2,6 +2,7 @@ import Foundation
 @preconcurrency import Vision
 import Photos
 import os.log
+import Accelerate
 
 // MARK: - Similarity Engine Errors
 
@@ -157,12 +158,11 @@ public final class SimilarityEngine: @unchecked Sendable {
                         return
                     }
 
-                    // Archive the observation to Data
-                    let data = try NSKeyedArchiver.archivedData(
-                        withRootObject: observation,
-                        requiringSecureCoding: true
-                    )
-                    continuation.resume(returning: data)
+                    // Extract raw float data from the observation
+                    // This creates a lightweight embedding that uses less memory
+                    // than archiving the full VNFeaturePrintObservation object
+                    let rawData = observation.data
+                    continuation.resume(returning: rawData)
                 } catch {
                     continuation.resume(throwing: SimilarityEngineError.embeddingGenerationFailed(
                         error.localizedDescription
@@ -256,45 +256,48 @@ public final class SimilarityEngine: @unchecked Sendable {
         }
     }
 
+    // MARK: - Embedding Helpers
+
+    /// Unpacks raw float data from a lightweight embedding.
+    ///
+    /// - Parameter data: The embedding data containing packed floats.
+    /// - Returns: An array of Float values extracted from the data.
+    private func unpackEmbedding(_ data: Data) -> [Float] {
+        return data.withUnsafeBytes { buffer in
+            Array(buffer.bindMemory(to: Float.self))
+        }
+    }
+
     // MARK: - Similarity Comparison
 
-    /// Computes the similarity between two embeddings.
+    /// Computes the similarity between two embeddings using Euclidean distance.
     ///
-    /// Uses VNFeaturePrintObservation's computeDistance method to calculate
-    /// the distance between two feature vectors, then converts to a similarity score.
+    /// Uses the Accelerate framework for SIMD-optimized vector operations to calculate
+    /// the Euclidean distance between two feature vectors, then converts to a similarity score.
     ///
     /// - Parameters:
-    ///   - embedding1: The first embedding Data (archived VNFeaturePrintObservation).
-    ///   - embedding2: The second embedding Data (archived VNFeaturePrintObservation).
+    ///   - embedding1: The first embedding Data (packed float array).
+    ///   - embedding2: The second embedding Data (packed float array).
     /// - Returns: A similarity score from 0.0 (completely different) to 1.0 (identical).
     /// - Throws: `SimilarityEngineError.embeddingDecodingFailed` if embeddings cannot be decoded.
     public func computeSimilarity(embedding1: Data, embedding2: Data) throws -> Float {
-        // Unarchive the feature print observations
-        guard let observation1 = try? NSKeyedUnarchiver.unarchivedObject(
-            ofClass: VNFeaturePrintObservation.self,
-            from: embedding1
-        ) else {
+        let vec1 = unpackEmbedding(embedding1)
+        let vec2 = unpackEmbedding(embedding2)
+
+        guard vec1.count == vec2.count, !vec1.isEmpty else {
             throw SimilarityEngineError.embeddingDecodingFailed
         }
 
-        guard let observation2 = try? NSKeyedUnarchiver.unarchivedObject(
-            ofClass: VNFeaturePrintObservation.self,
-            from: embedding2
-        ) else {
-            throw SimilarityEngineError.embeddingDecodingFailed
-        }
+        // Euclidean distance using Accelerate (SIMD optimized)
+        var diff = [Float](repeating: 0, count: vec1.count)
+        vDSP_vsub(vec2, 1, vec1, 1, &diff, 1, vDSP_Length(vec1.count))
 
-        // Compute the distance between the feature prints
-        var distance: Float = 0
-        do {
-            try observation1.computeDistance(&distance, to: observation2)
-        } catch {
-            throw SimilarityEngineError.embeddingDecodingFailed
-        }
+        var sumSquares: Float = 0
+        vDSP_svesq(diff, 1, &sumSquares, vDSP_Length(diff.count))
 
-        // Convert distance to similarity (1.0 - distance, clamped to 0-1)
-        // The distance is typically in the range 0-1 for similar images
-        // and can exceed 1 for very different images
+        let distance = sqrt(sumSquares)
+
+        // Normalize to 0-1 similarity (Vision distances typically 0-1.5)
         let similarity = max(0.0, min(1.0, 1.0 - distance))
 
         return similarity
@@ -304,14 +307,120 @@ public final class SimilarityEngine: @unchecked Sendable {
 
     /// Finds all pairs of photos with similarity above the threshold.
     ///
+    /// This wrapper method uses LSH-based candidate selection by default for
+    /// memory-efficient processing of large photo libraries. The LSH approach
+    /// reduces memory usage from O(n^2) to approximately O(n * candidates).
+    ///
+    /// - Parameters:
+    ///   - embeddings: A dictionary mapping photo IDs to their embedding Data.
+    ///   - threshold: The minimum similarity score to consider (default 0.95).
+    ///   - progressHandler: Optional callback reporting (processed, total) counts.
+    /// - Returns: An array of tuples (id1, id2, similarity) for pairs above threshold.
+    public func findSimilarPairs(
+        embeddings: [String: Data],
+        threshold: Float = 0.95,
+        progressHandler: ((Int, Int) -> Void)? = nil
+    ) -> [(String, String, Float)] {
+        return findSimilarPairsLSH(
+            embeddings: embeddings,
+            threshold: threshold,
+            progressHandler: progressHandler
+        )
+    }
+
+    /// Finds similar pairs using LSH for candidate selection (memory-efficient).
+    ///
+    /// This method uses Locality-Sensitive Hashing to efficiently find candidate
+    /// similar pairs without computing all O(n^2) comparisons. It is designed for
+    /// large photo libraries where brute-force comparison would exhaust memory.
+    ///
+    /// ## Algorithm
+    /// 1. Build an LSH index from all embeddings
+    /// 2. For each photo, query the LSH index for candidate matches
+    /// 3. Compute exact similarity only for candidate pairs
+    /// 4. Track processed pairs to avoid duplicate comparisons
+    ///
+    /// - Parameters:
+    ///   - embeddings: A dictionary mapping photo IDs to their embedding Data.
+    ///   - threshold: The minimum similarity score to consider (default 0.95).
+    ///   - progressHandler: Optional callback reporting (processed, total) counts.
+    /// - Returns: An array of tuples (id1, id2, similarity) for pairs above threshold,
+    ///            sorted by similarity in descending order.
+    public func findSimilarPairsLSH(
+        embeddings: [String: Data],
+        threshold: Float = 0.95,
+        progressHandler: ((Int, Int) -> Void)? = nil
+    ) -> [(String, String, Float)] {
+        guard embeddings.count >= 2 else { return [] }
+
+        // Phase 1: Build LSH index
+        let lshIndex = LSHIndex(numTables: 10, numBits: 16)
+        for (id, embedding) in embeddings {
+            lshIndex.insert(id: id, embedding: embedding)
+        }
+
+        // Phase 2: Find candidates and compare
+        var pairs: [(String, String, Float)] = []
+        var processedPairs = Set<String>() // Avoid duplicate pair comparisons
+        let ids = Array(embeddings.keys).sorted()
+        var processed = 0
+
+        for id in ids {
+            autoreleasepool {
+                guard let embedding = embeddings[id] else { return }
+
+                let candidates = lshIndex.queryCandidates(id: id, embedding: embedding)
+
+                for candidateId in candidates {
+                    // Create canonical pair key to avoid duplicates (smaller ID first)
+                    let pairKey = id < candidateId ? "\(id)|\(candidateId)" : "\(candidateId)|\(id)"
+                    guard !processedPairs.contains(pairKey) else { continue }
+                    processedPairs.insert(pairKey)
+
+                    guard let candidateEmbedding = embeddings[candidateId] else { continue }
+
+                    do {
+                        let similarity = try computeSimilarity(
+                            embedding1: embedding,
+                            embedding2: candidateEmbedding
+                        )
+
+                        if similarity >= threshold {
+                            pairs.append((id, candidateId, similarity))
+                        }
+                    } catch {
+                        // Skip failed comparisons
+                        logger.warning("Failed to compare \(id) and \(candidateId): \(error.localizedDescription)")
+                    }
+                }
+            }
+
+            processed += 1
+            if processed % 1000 == 0 {
+                progressHandler?(processed, embeddings.count)
+            }
+        }
+
+        // Final progress update
+        progressHandler?(processed, embeddings.count)
+
+        return pairs.sorted { $0.2 > $1.2 }
+    }
+
+    /// Finds all pairs of photos with similarity above the threshold using brute-force.
+    ///
     /// This method compares all pairs of embeddings and returns those
-    /// that exceed the similarity threshold.
+    /// that exceed the similarity threshold. It uses O(n^2) comparisons and
+    /// is kept as a fallback for accuracy testing against the LSH method.
+    ///
+    /// - Note: For large photo libraries (10,000+ photos), prefer `findSimilarPairsLSH()`
+    ///         which uses locality-sensitive hashing for better memory efficiency.
     ///
     /// - Parameters:
     ///   - embeddings: A dictionary mapping photo IDs to their embedding Data.
     ///   - threshold: The minimum similarity score to consider (default 0.95).
     /// - Returns: An array of tuples (id1, id2, similarity) for pairs above threshold.
-    public func findSimilarPairs(
+    public func findSimilarPairsBruteForce(
         embeddings: [String: Data],
         threshold: Float = 0.95
     ) -> [(String, String, Float)] {

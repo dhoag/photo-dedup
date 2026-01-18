@@ -184,11 +184,12 @@ final class SimilarityEngineTests: XCTestCase {
         XCTAssertEqual(similarity, 1.0, accuracy: 0.001)
     }
 
-    func testComputeSimilarity_invalidData_throwsError() {
-        let invalidData1 = Data([0, 1, 2, 3])
-        let invalidData2 = Data([4, 5, 6, 7])
+    func testComputeSimilarity_mismatchedSizes_throwsError() {
+        // With the lightweight float format, mismatched embedding sizes should throw
+        let data1 = Data([0, 1, 2, 3])  // 1 Float
+        let data2 = Data([4, 5, 6, 7, 8, 9, 10, 11])  // 2 Floats
 
-        XCTAssertThrowsError(try engine.computeSimilarity(embedding1: invalidData1, embedding2: invalidData2)) { error in
+        XCTAssertThrowsError(try engine.computeSimilarity(embedding1: data1, embedding2: data2)) { error in
             XCTAssertTrue(error is SimilarityEngineError)
             if let simError = error as? SimilarityEngineError {
                 switch simError {
@@ -199,6 +200,16 @@ final class SimilarityEngineTests: XCTestCase {
                 }
             }
         }
+    }
+
+    func testComputeSimilarity_sameSizeData_computes() throws {
+        // With the lightweight float format, any same-size data can compute similarity
+        let data1 = Data([0, 0, 0, 0])  // 1 Float (0.0)
+        let data2 = Data([0, 0, 0, 0])  // 1 Float (0.0)
+
+        // Should not throw - identical floats
+        let similarity = try engine.computeSimilarity(embedding1: data1, embedding2: data2)
+        XCTAssertEqual(similarity, 1.0, accuracy: 0.001)
     }
 
     func testComputeSimilarity_emptyData_throwsError() {

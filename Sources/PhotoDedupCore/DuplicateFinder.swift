@@ -454,7 +454,9 @@ public final class DuplicateFinder: @unchecked Sendable {
             let similarPairs = similarityEngine.findSimilarPairs(
                 embeddings: embeddings,
                 threshold: similarityThreshold
-            )
+            ) { [weak self] processed, total in
+                self?.logger.debug("LSH comparison progress: \(processed)/\(total)")
+            }
 
             logger.info("Found \(similarPairs.count) similar pairs")
 
