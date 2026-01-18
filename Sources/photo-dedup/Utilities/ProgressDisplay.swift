@@ -291,10 +291,10 @@ final class ProgressDisplay {
     /// Returns a human-readable name for a scan phase.
     private func phaseName(for phase: ScanProgress.Phase) -> String {
         switch phase {
-        case .loading:
-            return "Loading photos"
+        case .preparing:
+            return "Preparing"
         case .hashing:
-            return "Hashing"
+            return "Loading and hashing"
         case .embedding:
             return "Computing embeddings"
         case .grouping:

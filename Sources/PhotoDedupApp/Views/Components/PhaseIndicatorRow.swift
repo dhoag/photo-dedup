@@ -17,7 +17,7 @@ struct PhaseIndicatorRow: View {
         }
 
         // Determine state based on phase ordering
-        let phaseOrder: [ScanProgress.Phase] = [.loading, .hashing, .embedding, .grouping, .complete]
+        let phaseOrder: [ScanProgress.Phase] = [.preparing, .hashing, .embedding, .grouping, .complete]
 
         guard let currentIndex = phaseOrder.firstIndex(of: current),
               let phaseIndex = phaseOrder.firstIndex(of: phase) else {
@@ -43,8 +43,8 @@ struct PhaseIndicatorRow: View {
 
     var body: some View {
         HStack(spacing: 24) {
-            PhaseLEDView(state: ledState(for: .loading), label: "Loading")
-            PhaseLEDView(state: ledState(for: .hashing), label: "Hashing")
+            PhaseLEDView(state: ledState(for: .preparing), label: "Preparing")
+            PhaseLEDView(state: ledState(for: .hashing), label: "Loading")
             PhaseLEDView(state: ledState(for: .embedding), label: "Embedding")
             PhaseLEDView(state: ledState(for: .grouping), label: "Grouping")
         }
@@ -52,8 +52,8 @@ struct PhaseIndicatorRow: View {
     }
 }
 
-#Preview("Loading Phase") {
-    PhaseIndicatorRow(currentPhase: .loading, isEmbeddingEnabled: true)
+#Preview("Preparing Phase") {
+    PhaseIndicatorRow(currentPhase: .preparing, isEmbeddingEnabled: true)
         .padding()
 }
 

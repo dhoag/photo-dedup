@@ -83,10 +83,10 @@ final class ScanViewModel {
         guard let progress = progress else { return "" }
 
         switch progress.phase {
-        case .loading:
-            return "Loading photos..."
+        case .preparing:
+            return "Preparing..."
         case .hashing:
-            return "Hashing photos..."
+            return "Loading and hashing..."
         case .embedding:
             return "Generating visual embeddings..."
         case .grouping:

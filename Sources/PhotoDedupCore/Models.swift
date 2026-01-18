@@ -326,8 +326,8 @@ public struct ScanProgress: Codable, Equatable {
     public var newEmbeddingCount: Int = 0
 
     public enum Phase: String, Codable {
-        case loading    // Fetching photos from library
-        case hashing
+        case preparing  // Fetching photo IDs and metadata from library
+        case hashing    // Loading image data and computing hashes
         case embedding
         case grouping
         case complete

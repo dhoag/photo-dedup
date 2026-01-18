@@ -368,7 +368,7 @@ public final class DuplicateFinder: @unchecked Sendable {
         var progress = ScanProgress(
             totalPhotos: expectedCount,
             processedPhotos: 0,
-            phase: .loading,
+            phase: .preparing,
             startedAt: startTime
         )
         progressHandler(progress)
