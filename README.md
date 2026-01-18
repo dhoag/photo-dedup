@@ -21,12 +21,13 @@ swift build
 # You need a full bundle build in order to access the photo library
 xcodebuild -project PhotoDedupApp.xcodeproj -scheme PhotoDedupApp -configuration Debug -derivedDataPath .xcode-build build
 open .xcode-build/Build/Products/Debug/PhotoDedupApp.app
+# Debug the UI
+PHOTO_DEDUP_DEBUG_THUMBS=1 PHOTO_DEDUP_DEBUG_OVERLAY=1 open .xcode-build/Build/Products/Debug/PhotoDedupApp.app
 
 # Documentation
 
 - Design spec: docs/plans/2026-01-17-photo-dedup-design.md
 - Phase learnings: docs/learnings/phase-*.md
-- Implementation plan: /Users/dhoag/.claude/plans/wild-fluttering-blum.md
 
 ## Building
 

@@ -2,6 +2,7 @@ import Foundation
 import Photos
 import AppKit
 import UniformTypeIdentifiers
+import OSLog
 import PhotoDedupCore
 
 // MARK: - Photo Info
@@ -12,7 +13,7 @@ struct PhotoInfo: Identifiable, Equatable {
     let photo: Photo
 
     /// The PHAsset for thumbnail loading.
-    let asset: PHAsset?
+    var asset: PHAsset?
 
     /// Whether this photo is the keeper.
     var isKeeper: Bool
@@ -150,6 +151,50 @@ final class DuplicatesViewModel {
     @ObservationIgnored
     private var loadingTasks: [String: Task<Void, Never>] = [:]
 
+    /// In-flight thumbnail loads.
+    @ObservationIgnored
+    private var inFlightThumbnailIds: Set<String> = []
+
+    /// Invalidation token for thumbnail updates.
+    private(set) var thumbnailUpdateToken: Int = 0
+
+    /// Debug logger for thumbnail/asset loading.
+    @ObservationIgnored
+    private let logger = Logger(subsystem: "com.photo-dedup", category: "DuplicatesViewModel")
+
+    /// Enable verbose thumbnail loading logs.
+    @ObservationIgnored
+    private let debugLoggingEnabled = ProcessInfo.processInfo.environment["PHOTO_DEDUP_DEBUG_THUMBS"] == "1"
+
+    /// Enable on-screen debug overlay.
+    @ObservationIgnored
+    private(set) var debugOverlayEnabled = ProcessInfo.processInfo.environment["PHOTO_DEDUP_DEBUG_OVERLAY"] == "1"
+
+    /// Thumbnail load start times (for debug logging).
+    @ObservationIgnored
+    private var thumbnailStartTimes: [String: ContinuousClock.Instant] = [:]
+
+    /// Debug stats for on-screen overlay.
+    private(set) var debugGroupIndex: Int = 0
+    private(set) var debugGroupCount: Int = 0
+    private(set) var debugGroupId: Int64?
+    private(set) var debugAssetsFetched: Int = 0
+    private(set) var debugAssetsRequested: Int = 0
+    private(set) var debugAssetFetchMs: Double = 0
+    private(set) var debugThumbnailsLoaded: Int = 0
+    private(set) var debugThumbnailsFailed: Int = 0
+    private(set) var debugThumbnailsInFlight: Int = 0
+    private(set) var debugLastPhotoId: String = "-"
+    private(set) var debugLastThumbnailMs: Double = 0
+
+    /// Cache for fetched assets.
+    @ObservationIgnored
+    private var assetCache: [String: PHAsset] = [:]
+
+    /// Background task for loading assets in group order.
+    @ObservationIgnored
+    private var assetLoadingTask: Task<Void, Never>?
+
     // MARK: - Dependencies
 
     /// Photo library manager.
@@ -229,6 +274,12 @@ final class DuplicatesViewModel {
         isLoading = true
 
         do {
+            assetLoadingTask?.cancel()
+            assetLoadingTask = nil
+            assetCache.removeAll()
+            clearThumbnailCache()
+            resetDebugStats()
+
             // Ensure database is open
             if !database.isOpen {
                 try database.open()
@@ -241,10 +292,6 @@ final class DuplicatesViewModel {
             let photos = try database.fetchAllPhotos()
             let photoMap = Dictionary(uniqueKeysWithValues: photos.map { ($0.id, $0) })
 
-            // Fetch PHAssets for all photos
-            let allPhotoIds = dbGroups.flatMap { $0.members.map { $0.photoId } }
-            let assets = photoLibrary.fetchAssets(identifiers: allPhotoIds)
-
             // Build group info objects
             var groupInfos: [GroupInfo] = []
 
@@ -253,11 +300,10 @@ final class DuplicatesViewModel {
 
                 for member in group.members {
                     let photo = photoMap[member.photoId] ?? Photo(id: member.photoId)
-                    let asset = assets[member.photoId]
 
                     let photoInfo = PhotoInfo(
                         photo: photo,
-                        asset: asset,
+                        asset: nil,
                         isKeeper: member.isKeeper,
                         markedForDeletion: !member.isKeeper
                     )
@@ -287,6 +333,7 @@ final class DuplicatesViewModel {
                 selectedGroupId = first.id
             }
 
+            startAssetLoading(for: groupInfos)
         } catch {
             handleError(error)
         }
@@ -306,37 +353,36 @@ final class DuplicatesViewModel {
 
     // MARK: - Thumbnail Loading
 
-    /// Gets a cached thumbnail or loads it.
+    /// Gets a cached thumbnail. Loading is handled by the background task in group order.
     func thumbnail(for photoId: String) -> NSImage? {
-        // Return cached thumbnail if available
-        if let cached = thumbnailCache[photoId] {
-            return cached
-        }
-
-        // Start loading if not already loading
-        if loadingTasks[photoId] == nil {
-            loadThumbnail(for: photoId)
-        }
-
-        return nil
+        _ = thumbnailUpdateToken
+        return thumbnailCache[photoId]
     }
 
     /// Starts loading a thumbnail for a photo.
     private func loadThumbnail(for photoId: String) {
+        guard beginThumbnailLoad(for: photoId) else { return }
+
         let task = Task { [weak self] in
             guard let self = self else { return }
 
             do {
-                let asset = try self.photoLibrary.fetchAsset(identifier: photoId)
+                let asset: PHAsset
+                if let cached = self.assetCache[photoId] {
+                    asset = cached
+                } else {
+                    asset = try self.photoLibrary.fetchAsset(identifier: photoId)
+                }
                 let size = CGSize(width: 400, height: 400)
                 let image = try await self.photoLibrary.fetchThumbnail(for: asset, size: size)
 
                 await MainActor.run {
-                    self.thumbnailCache[photoId] = image
+                    self.finishThumbnailLoad(for: photoId, image: image)
                     self.loadingTasks[photoId] = nil
                 }
             } catch {
                 await MainActor.run {
+                    self.finishThumbnailLoad(for: photoId, image: nil)
                     self.loadingTasks[photoId] = nil
                 }
             }
@@ -350,6 +396,173 @@ final class DuplicatesViewModel {
         thumbnailCache.removeAll()
         loadingTasks.values.forEach { $0.cancel() }
         loadingTasks.removeAll()
+        inFlightThumbnailIds.removeAll()
+    }
+
+    /// Loads PHAssets in the same order as the groups are displayed.
+    private func startAssetLoading(for groupInfos: [GroupInfo]) {
+        guard !groupInfos.isEmpty else { return }
+
+        assetLoadingTask?.cancel()
+        let photoLibrary = self.photoLibrary
+        assetLoadingTask = Task.detached { [weak self] in
+            guard let self = self else { return }
+
+            if self.debugLoggingEnabled {
+                self.logger.info("Asset loading started for \(groupInfos.count, privacy: .public) groups")
+            }
+
+            for (groupIndex, group) in groupInfos.enumerated() {
+                if Task.isCancelled {
+                    break
+                }
+
+                let assetFetchStart = ContinuousClock.now
+                let photoIds = group.photos.map { $0.id }
+                let assets = photoLibrary.fetchAssets(identifiers: photoIds)
+                if self.debugLoggingEnabled {
+                    let elapsed = assetFetchStart.duration(to: .now)
+                    self.logger.info("Group \(group.id, privacy: .public) (\(groupIndex + 1, privacy: .public)/\(groupInfos.count, privacy: .public)) asset fetch: \(assets.count, privacy: .public)/\(photoIds.count, privacy: .public) in \(Self.milliseconds(elapsed), privacy: .public)ms")
+                }
+                if assets.isEmpty {
+                    continue
+                }
+
+                await MainActor.run {
+                    if self.debugOverlayEnabled {
+                        self.debugGroupIndex = groupIndex + 1
+                        self.debugGroupCount = groupInfos.count
+                        self.debugGroupId = group.id
+                        self.debugAssetsFetched = assets.count
+                        self.debugAssetsRequested = photoIds.count
+                        self.debugAssetFetchMs = Self.milliseconds(assetFetchStart.duration(to: .now))
+                    }
+
+                    guard let groupIndex = self.groups.firstIndex(where: { $0.id == group.id }) else {
+                        return
+                    }
+
+                    self.assetCache.merge(assets) { current, _ in current }
+
+                    for photoIndex in self.groups[groupIndex].photos.indices {
+                        let photoId = self.groups[groupIndex].photos[photoIndex].id
+                        self.groups[groupIndex].photos[photoIndex].asset = assets[photoId]
+                    }
+
+                    if self.groups[groupIndex].id == self.selectedGroupId {
+                        self.loadPhotosForSelectedGroup()
+                    }
+
+                    self.thumbnailUpdateToken += 1
+                }
+
+                for photoId in photoIds {
+                    if Task.isCancelled {
+                        break
+                    }
+
+                    let shouldLoad = await MainActor.run {
+                        self.beginThumbnailLoad(for: photoId)
+                    }
+                    if !shouldLoad {
+                        continue
+                    }
+
+                    if self.debugLoggingEnabled {
+                        await MainActor.run {
+                            self.thumbnailStartTimes[photoId] = ContinuousClock.now
+                        }
+                        self.logger.info("Thumbnail start \(photoId, privacy: .public) (group \(group.id, privacy: .public))")
+                    }
+
+                    do {
+                        let asset: PHAsset
+                        if let cached = assets[photoId] {
+                            asset = cached
+                        } else {
+                            asset = try photoLibrary.fetchAsset(identifier: photoId)
+                        }
+                        let size = CGSize(width: 400, height: 400)
+                        let image = try await photoLibrary.fetchThumbnail(for: asset, size: size)
+
+                        await MainActor.run {
+                            self.finishThumbnailLoad(for: photoId, image: image)
+                        }
+                    } catch {
+                        await MainActor.run {
+                            self.finishThumbnailLoad(for: photoId, image: nil)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func beginThumbnailLoad(for photoId: String) -> Bool {
+        if thumbnailCache[photoId] != nil {
+            return false
+        }
+        if inFlightThumbnailIds.contains(photoId) {
+            return false
+        }
+        inFlightThumbnailIds.insert(photoId)
+        if debugOverlayEnabled {
+            debugThumbnailsInFlight = inFlightThumbnailIds.count
+        }
+        return true
+    }
+
+    private func finishThumbnailLoad(for photoId: String, image: NSImage?) {
+        if let image = image {
+            thumbnailCache[photoId] = image
+            thumbnailUpdateToken += 1
+        }
+        inFlightThumbnailIds.remove(photoId)
+
+        if debugOverlayEnabled {
+            debugThumbnailsInFlight = inFlightThumbnailIds.count
+            debugLastPhotoId = photoId
+        }
+
+        if let start = thumbnailStartTimes[photoId] {
+            let elapsed = start.duration(to: .now)
+            if debugOverlayEnabled {
+                debugLastThumbnailMs = Self.milliseconds(elapsed)
+            }
+            if debugLoggingEnabled {
+                self.logger.info("Thumbnail finish \(photoId, privacy: .public) in \(Self.milliseconds(elapsed), privacy: .public)ms (cached: \(image != nil, privacy: .public))")
+            }
+        } else if debugLoggingEnabled {
+            self.logger.info("Thumbnail finish \(photoId, privacy: .public) (cached: \(image != nil, privacy: .public))")
+        }
+        thumbnailStartTimes[photoId] = nil
+
+        if debugOverlayEnabled {
+            if image != nil {
+                debugThumbnailsLoaded += 1
+            } else {
+                debugThumbnailsFailed += 1
+            }
+        }
+    }
+
+    private nonisolated static func milliseconds(_ duration: Duration) -> Double {
+        let components = duration.components
+        return (Double(components.seconds) * 1000.0) + (Double(components.attoseconds) / 1_000_000_000_000_000.0)
+    }
+
+    private func resetDebugStats() {
+        debugGroupIndex = 0
+        debugGroupCount = 0
+        debugGroupId = nil
+        debugAssetsFetched = 0
+        debugAssetsRequested = 0
+        debugAssetFetchMs = 0
+        debugThumbnailsLoaded = 0
+        debugThumbnailsFailed = 0
+        debugThumbnailsInFlight = 0
+        debugLastPhotoId = "-"
+        debugLastThumbnailMs = 0
     }
 
     // MARK: - Group Navigation

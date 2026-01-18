@@ -39,6 +39,12 @@ struct DuplicatesBrowserView: View {
             BatchActionsBar(viewModel: viewModel)
         }
         .background(Color(nsColor: .windowBackgroundColor))
+        .overlay(alignment: .topTrailing) {
+            if viewModel.debugOverlayEnabled {
+                DebugOverlayView(viewModel: viewModel)
+                    .padding(12)
+            }
+        }
         .task {
             await viewModel.loadGroups()
         }
@@ -140,6 +146,7 @@ struct DuplicatesBrowserView: View {
                         ForEach(vm.groups) { group in
                             GroupRowView(
                                 group: group,
+                                thumbnailUpdateToken: vm.thumbnailUpdateToken,
                                 thumbnailProvider: { vm.thumbnail(for: $0) }
                             )
                             .tag(group.id)
@@ -186,6 +193,7 @@ struct DuplicatesBrowserView: View {
         if let group = vm.selectedGroup {
             GroupDetailView(
                 group: group,
+                thumbnailUpdateToken: vm.thumbnailUpdateToken,
                 selectedPhotoId: $viewModel.selectedPhotoId,
                 thumbnailProvider: { vm.thumbnail(for: $0) },
                 onSwapKeeper: { vm.swapKeeper(to: $0) },
@@ -217,11 +225,16 @@ struct GroupRowView: View {
     /// The group to display.
     let group: GroupInfo
 
+    /// Invalidation token for thumbnail updates.
+    let thumbnailUpdateToken: Int
+
     /// Provides thumbnails for photo IDs.
     let thumbnailProvider: (String) -> NSImage?
 
     var body: some View {
-        HStack(spacing: 12) {
+        let _ = thumbnailUpdateToken
+
+        return HStack(spacing: 12) {
             // Thumbnail preview
             thumbnailView
                 .frame(width: 50, height: 50)
@@ -296,6 +309,9 @@ struct GroupDetailView: View {
     /// The group to display.
     let group: GroupInfo
 
+    /// Invalidation token for thumbnail updates.
+    let thumbnailUpdateToken: Int
+
     /// Currently selected photo for preview.
     @Binding var selectedPhotoId: String?
 
@@ -312,7 +328,9 @@ struct GroupDetailView: View {
     let onSkip: () -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
+        let _ = thumbnailUpdateToken
+
+        return VStack(spacing: 0) {
             // Header
             groupHeader
 
@@ -586,6 +604,33 @@ struct PhotoCardView: View {
         } else {
             return 0
         }
+    }
+}
+
+// MARK: - DebugOverlayView
+
+struct DebugOverlayView: View {
+    let viewModel: DuplicatesViewModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Debug Overlay")
+                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+
+            Text("Group: \(viewModel.debugGroupIndex)/\(viewModel.debugGroupCount) id \(viewModel.debugGroupId ?? 0)")
+            Text("Assets: \(viewModel.debugAssetsFetched)/\(viewModel.debugAssetsRequested) in \(formatMs(viewModel.debugAssetFetchMs))")
+            Text("Thumbs: \(viewModel.debugThumbnailsLoaded) ok / \(viewModel.debugThumbnailsFailed) fail / \(viewModel.debugThumbnailsInFlight) in-flight")
+            Text("Last: \(viewModel.debugLastPhotoId) \(formatMs(viewModel.debugLastThumbnailMs))")
+        }
+        .font(.system(size: 11, weight: .regular, design: .monospaced))
+        .padding(10)
+        .background(Color.black.opacity(0.7))
+        .foregroundStyle(.white)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func formatMs(_ value: Double) -> String {
+        String(format: "%.1fms", value)
     }
 }
 
