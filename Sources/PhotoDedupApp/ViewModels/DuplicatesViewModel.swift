@@ -166,9 +166,14 @@ final class DuplicatesViewModel {
     @ObservationIgnored
     private let debugLoggingEnabled = ProcessInfo.processInfo.environment["PHOTO_DEDUP_DEBUG_THUMBS"] == "1"
 
-    /// Enable on-screen debug overlay.
+    /// Enable on-screen debug overlay (set PHOTO_DEDUP_DEBUG_OVERLAY=1 to enable).
     @ObservationIgnored
-    private(set) var debugOverlayEnabled = ProcessInfo.processInfo.environment["PHOTO_DEDUP_DEBUG_OVERLAY"] == "1"
+    private(set) var debugOverlayEnabled: Bool = {
+        guard let value = ProcessInfo.processInfo.environment["PHOTO_DEDUP_DEBUG_OVERLAY"] else {
+            return false
+        }
+        return value == "1"
+    }()
 
     /// Thumbnail load start times (for debug logging).
     @ObservationIgnored
