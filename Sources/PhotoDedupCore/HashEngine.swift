@@ -62,6 +62,20 @@ public struct HashResult: Sendable {
     }
 }
 
+/// Result of batch hash computation including failures.
+public struct BatchHashResult: Sendable {
+    /// Successfully computed hashes (photo ID -> hash)
+    public let hashes: [String: String]
+
+    /// Failed photos (photo ID -> error message)
+    public let failures: [String: String]
+
+    public init(hashes: [String: String], failures: [String: String]) {
+        self.hashes = hashes
+        self.failures = failures
+    }
+}
+
 // MARK: - Hash Engine
 
 /// Engine for computing SHA-256 hashes of photo data for exact duplicate detection.
@@ -128,11 +142,11 @@ public final class HashEngine: @unchecked Sendable {
         using photoLibrary: PhotoLibraryManager,
         progress: @escaping (Int, Int) -> Void,
         errorReport: ThreadSafeErrorReport? = nil
-    ) async throws -> [String: String] {
+    ) async throws -> BatchHashResult {
         let total = assets.count
         guard total > 0 else {
             progress(0, 0)
-            return [:]
+            return BatchHashResult(hashes: [:], failures: [:])
         }
 
         // Report initial progress
@@ -140,6 +154,7 @@ public final class HashEngine: @unchecked Sendable {
 
         // Use a thread-safe dictionary for collecting results
         let results = SafeDictionary<String, String>()
+        let failedPhotos = SafeDictionary<String, String>()  // Track failed photos: id -> error
         let completedCount = SafeCounter()
 
         // Progress throttling - don't update too frequently
@@ -152,6 +167,12 @@ public final class HashEngine: @unchecked Sendable {
             var assetIndex = 0
 
             while assetIndex < assets.count || activeCount > 0 {
+                // Check for cancellation
+                if Task.isCancelled {
+                    group.cancelAll()
+                    break
+                }
+
                 // Add tasks up to max concurrency
                 while activeCount < Self.maxConcurrency && assetIndex < assets.count {
                     let asset = assets[assetIndex]
@@ -159,6 +180,10 @@ public final class HashEngine: @unchecked Sendable {
                     activeCount += 1
 
                     group.addTask {
+                        // Check cancellation before starting work
+                        if Task.isCancelled {
+                            return HashResult(assetId: asset.localIdentifier, hash: nil, error: "Cancelled")
+                        }
                         // Yield to allow other tasks to run (rate limiting)
                         await Task.yield()
                         return await self.computeHashForAsset(asset, using: photoLibrary, errorReport: errorReport)
@@ -171,8 +196,8 @@ public final class HashEngine: @unchecked Sendable {
 
                     if let hash = result.hash {
                         results.set(hash, for: result.assetId)
-                    } else if let error = result.error {
-                        self.logger.warning("Failed to hash asset \(result.assetId): \(error)")
+                    } else if let error = result.error, error != "Cancelled" {
+                        failedPhotos.set(error, for: result.assetId)
                         SessionLogger.shared.logPhotoError(photoId: result.assetId, errorMessage: error)
                     }
 
@@ -188,7 +213,13 @@ public final class HashEngine: @unchecked Sendable {
             }
         }
 
-        return results.dictionary
+        // Log summary of failed photos
+        let failures = failedPhotos.dictionary
+        if !failures.isEmpty {
+            logger.warning("Hash computation failed for \(failures.count) photos")
+        }
+
+        return BatchHashResult(hashes: results.dictionary, failures: failures)
     }
 
     /// Computes hashes with extended result including metadata.
@@ -380,9 +411,9 @@ public final class HashEngine: @unchecked Sendable {
         using photoLibrary: PhotoLibraryManager,
         progress: @escaping (Int, Int) -> Void
     ) async throws -> (hashes: [String: String], duplicateGroups: [[String]]) {
-        let hashes = try await computeHashes(for: assets, using: photoLibrary, progress: progress)
-        let groups = findDuplicatesByHash(hashes)
-        return (hashes, groups)
+        let result = try await computeHashes(for: assets, using: photoLibrary, progress: progress)
+        let groups = findDuplicatesByHash(result.hashes)
+        return (result.hashes, groups)
     }
 }
 

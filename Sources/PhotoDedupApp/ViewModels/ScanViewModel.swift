@@ -28,6 +28,9 @@ final class ScanViewModel {
         }
     }
 
+    /// Whether to perform a fresh scan (clear cached data).
+    var freshScan: Bool = false
+
     // MARK: - Scan State
 
     /// Whether a scan is currently in progress.
@@ -50,6 +53,10 @@ final class ScanViewModel {
     /// The duplicate finder for performing scans.
     @ObservationIgnored
     private let duplicateFinder: DuplicateFinder
+
+    /// Reference to the current scan task for cancellation.
+    @ObservationIgnored
+    private var scanTask: Task<Void, Never>?
 
     /// Callback for when scan completes successfully.
     @ObservationIgnored
@@ -76,6 +83,8 @@ final class ScanViewModel {
         guard let progress = progress else { return "" }
 
         switch progress.phase {
+        case .loading:
+            return "Loading photos..."
         case .hashing:
             return "Hashing photos..."
         case .embedding:
@@ -125,6 +134,11 @@ final class ScanViewModel {
         isScanning
     }
 
+    /// Whether embedding phase is enabled (true for full mode).
+    var isEmbeddingEnabled: Bool {
+        mode == .full
+    }
+
     // MARK: - Actions
 
     /// Starts a duplicate scan with the current settings.
@@ -135,40 +149,57 @@ final class ScanViewModel {
         progress = nil
         error = nil
 
-        do {
-            let result = try await duplicateFinder.scan(
-                mode: mode,
-                similarityThreshold: threshold
-            ) { [weak self] scanProgress in
-                // Update progress on main actor
-                Task { @MainActor in
-                    self?.progress = scanProgress
+        // Store task reference for cancellation
+        scanTask = Task {
+            do {
+                let result = try await duplicateFinder.scan(
+                    mode: mode,
+                    similarityThreshold: threshold,
+                    freshScan: freshScan
+                ) { [weak self] scanProgress in
+                    // Update progress on main actor
+                    Task { @MainActor in
+                        self?.progress = scanProgress
+                    }
+                }
+
+                // Check if cancelled before updating results
+                if !Task.isCancelled {
+                    // Scan completed successfully
+                    lastResult = result
+                    progress?.phase = .complete
+                    onScanComplete?(result)
+                }
+
+            } catch {
+                // Handle scan errors
+                if Task.isCancelled || error is CancellationError {
+                    // Cancellation - clear progress
+                    self.progress = nil
+                } else if case DuplicateFinderError.cancelled = error {
+                    // Cancellation is not an error to show
+                    self.progress = nil
+                } else {
+                    self.error = error
+                    self.showErrorAlert = true
                 }
             }
 
-            // Scan completed successfully
-            lastResult = result
-            progress?.phase = .complete
-            onScanComplete?(result)
-
-        } catch {
-            // Handle scan errors
-            if case DuplicateFinderError.cancelled = error {
-                // Cancellation is not an error to show
-                self.progress = nil
-            } else {
-                self.error = error
-                self.showErrorAlert = true
-            }
+            isScanning = false
+            scanTask = nil
         }
 
-        isScanning = false
+        // Wait for the task to complete
+        await scanTask?.value
     }
 
     /// Cancels the current scan.
     func cancelScan() {
         guard isScanning else { return }
         duplicateFinder.cancelScan()
+        scanTask?.cancel()
+        isScanning = false
+        progress = nil
     }
 
     /// Clears the current error state.

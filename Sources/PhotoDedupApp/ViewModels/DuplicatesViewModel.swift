@@ -239,14 +239,25 @@ final class DuplicatesViewModel {
         groups.count
     }
 
-    /// Total photos marked for deletion across all groups.
-    var totalMarkedForDeletion: Int {
-        groups.flatMap { $0.photosToDelete }.count
+    /// Groups eligible for deletion based on current mode.
+    /// - Normal mode: Only confirmed groups (in reviewedGroupIds)
+    /// - Trust mode: All groups (skipped groups already have markedForDeletion = false)
+    var groupsEligibleForDeletion: [GroupInfo] {
+        if trustModeEnabled {
+            return groups
+        } else {
+            return groups.filter { reviewedGroupIds.contains($0.id) }
+        }
     }
 
-    /// Total size of photos marked for deletion.
+    /// Total photos marked for deletion across eligible groups.
+    var totalMarkedForDeletion: Int {
+        groupsEligibleForDeletion.flatMap { $0.photosToDelete }.count
+    }
+
+    /// Total size of photos marked for deletion in eligible groups.
     var totalDeletionSize: Int64 {
-        groups.reduce(0) { $0 + $1.totalDeletionSize }
+        groupsEligibleForDeletion.reduce(0) { $0 + $1.totalDeletionSize }
     }
 
     /// Formatted total deletion size.
@@ -658,18 +669,23 @@ final class DuplicatesViewModel {
 
     // MARK: - Deletion
 
-    /// Deletes all marked photos.
+    /// Deletes all marked photos from eligible groups.
+    /// - Normal mode: Only deletes from confirmed groups (in reviewedGroupIds)
+    /// - Trust mode: Deletes from all groups (skipped groups already have markedForDeletion = false)
     func deleteMarked() async {
         guard totalMarkedForDeletion > 0 else { return }
 
         isDeletingInProgress = true
 
+        // Get IDs of groups eligible for deletion
+        let eligibleGroupIds = Set(groupsEligibleForDeletion.map { $0.id })
+
         do {
-            // Collect all photos to delete
+            // Collect photos to delete only from eligible groups
             var assetsToDelete: [PHAsset] = []
             var deletionEntries: [DeletionLogEntry] = []
 
-            for group in groups {
+            for group in groups where eligibleGroupIds.contains(group.id) {
                 for photo in group.photosToDelete {
                     if let asset = photo.asset {
                         assetsToDelete.append(asset)

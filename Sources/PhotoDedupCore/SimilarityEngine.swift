@@ -208,6 +208,12 @@ public final class SimilarityEngine: @unchecked Sendable {
             var assetIndex = 0
 
             while assetIndex < assets.count || activeCount > 0 {
+                // Check for cancellation
+                if Task.isCancelled {
+                    group.cancelAll()
+                    break
+                }
+
                 // Add tasks up to max concurrency
                 while activeCount < Self.maxConcurrency && assetIndex < assets.count {
                     let asset = assets[assetIndex]
@@ -215,7 +221,11 @@ public final class SimilarityEngine: @unchecked Sendable {
                     activeCount += 1
 
                     group.addTask {
-                        await self.generateEmbeddingForAsset(asset, using: photoLibrary)
+                        // Check cancellation before starting work
+                        if Task.isCancelled {
+                            return EmbeddingResult(assetId: asset.localIdentifier, embedding: nil, error: "Cancelled")
+                        }
+                        return await self.generateEmbeddingForAsset(asset, using: photoLibrary)
                     }
                 }
 
@@ -225,7 +235,7 @@ public final class SimilarityEngine: @unchecked Sendable {
 
                     if let embedding = result.embedding {
                         results.set(embedding, for: result.assetId)
-                    } else if let error = result.error {
+                    } else if let error = result.error, error != "Cancelled" {
                         self.logger.warning("Failed to generate embedding for asset \(result.assetId): \(error)")
                     }
 
@@ -353,29 +363,42 @@ public final class SimilarityEngine: @unchecked Sendable {
     ) -> [(String, String, Float)] {
         guard embeddings.count >= 2 else { return [] }
 
+        let startTime = Date()
+
         // Phase 1: Build LSH index
+        let indexStartTime = Date()
         let lshIndex = LSHIndex(numTables: 10, numBits: 16)
         for (id, embedding) in embeddings {
             lshIndex.insert(id: id, embedding: embedding)
         }
+        let indexDuration = Date().timeIntervalSince(indexStartTime)
+        logger.info("LSH index built in \(String(format: "%.2f", indexDuration))s for \(embeddings.count) embeddings")
 
         // Phase 2: Find candidates and compare
+        let compareStartTime = Date()
         var pairs: [(String, String, Float)] = []
         var processedPairs = Set<String>() // Avoid duplicate pair comparisons
         let ids = Array(embeddings.keys).sorted()
         var processed = 0
+        var totalCandidates = 0
+        var totalComparisons = 0
+
+        // Report initial progress
+        progressHandler?(0, embeddings.count)
 
         for id in ids {
             autoreleasepool {
                 guard let embedding = embeddings[id] else { return }
 
                 let candidates = lshIndex.queryCandidates(id: id, embedding: embedding)
+                totalCandidates += candidates.count
 
                 for candidateId in candidates {
                     // Create canonical pair key to avoid duplicates (smaller ID first)
                     let pairKey = id < candidateId ? "\(id)|\(candidateId)" : "\(candidateId)|\(id)"
                     guard !processedPairs.contains(pairKey) else { continue }
                     processedPairs.insert(pairKey)
+                    totalComparisons += 1
 
                     guard let candidateEmbedding = embeddings[candidateId] else { continue }
 
@@ -396,10 +419,17 @@ public final class SimilarityEngine: @unchecked Sendable {
             }
 
             processed += 1
-            if processed % 1000 == 0 {
+            if processed % 500 == 0 {
                 progressHandler?(processed, embeddings.count)
             }
         }
+
+        let compareDuration = Date().timeIntervalSince(compareStartTime)
+        let totalDuration = Date().timeIntervalSince(startTime)
+
+        logger.info("LSH comparison: \(totalComparisons) unique pairs from \(totalCandidates) candidates")
+        logger.info("LSH comparison took \(String(format: "%.2f", compareDuration))s (total: \(String(format: "%.2f", totalDuration))s)")
+        logger.info("Found \(pairs.count) similar pairs above threshold \(threshold)")
 
         // Final progress update
         progressHandler?(processed, embeddings.count)
@@ -623,3 +653,4 @@ private final class SafeEmbeddingCounter: @unchecked Sendable {
         return value
     }
 }
+

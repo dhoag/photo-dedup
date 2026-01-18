@@ -53,6 +53,9 @@ public struct Photo: Identifiable, Codable, Equatable, Hashable {
     /// Original creation date from photo metadata
     public var createdAt: Date?
 
+    /// When this photo was last modified in Photos.app
+    public var modificationDate: Date?
+
     /// When this photo was last indexed by photo-dedup
     public var indexedAt: Date?
 
@@ -79,6 +82,7 @@ public struct Photo: Identifiable, Codable, Equatable, Hashable {
         pixelCount: Int? = nil,
         fileSize: Int64? = nil,
         createdAt: Date? = nil,
+        modificationDate: Date? = nil,
         indexedAt: Date? = nil,
         isLivePhoto: Bool = false,
         isRAW: Bool = false,
@@ -93,6 +97,7 @@ public struct Photo: Identifiable, Codable, Equatable, Hashable {
         self.pixelCount = pixelCount
         self.fileSize = fileSize
         self.createdAt = createdAt
+        self.modificationDate = modificationDate
         self.indexedAt = indexedAt
         self.isLivePhoto = isLivePhoto
         self.isRAW = isRAW
@@ -108,7 +113,7 @@ extension Photo: FetchableRecord, PersistableRecord {
     public static var databaseTableName: String { "photos" }
 
     public enum Columns: String, ColumnExpression {
-        case id, hash, embedding, qualityScore, pixelCount, fileSize, createdAt, indexedAt
+        case id, hash, embedding, qualityScore, pixelCount, fileSize, createdAt, modificationDate, indexedAt
         case isLivePhoto, isRAW, isIncomplete, usedThumbnail, pairedPhotoId
     }
 }
@@ -308,7 +313,14 @@ public struct ScanProgress: Codable, Equatable {
     /// Last checkpoint (photo ID) for resume capability
     public var lastCheckpoint: String?
 
+    /// Number of photos with cached hashes (incremental scan)
+    public var cachedHashCount: Int = 0
+
+    /// Number of photos that need new hashes (incremental scan)
+    public var newHashCount: Int = 0
+
     public enum Phase: String, Codable {
+        case loading    // Fetching photos from library
         case hashing
         case embedding
         case grouping
@@ -330,7 +342,9 @@ public struct ScanProgress: Codable, Equatable {
         phase: Phase = .hashing,
         startedAt: Date = Date(),
         estimatedCompletion: Date? = nil,
-        lastCheckpoint: String? = nil
+        lastCheckpoint: String? = nil,
+        cachedHashCount: Int = 0,
+        newHashCount: Int = 0
     ) {
         self.totalPhotos = totalPhotos
         self.processedPhotos = processedPhotos
@@ -338,6 +352,8 @@ public struct ScanProgress: Codable, Equatable {
         self.startedAt = startedAt
         self.estimatedCompletion = estimatedCompletion
         self.lastCheckpoint = lastCheckpoint
+        self.cachedHashCount = cachedHashCount
+        self.newHashCount = newHashCount
     }
 }
 
@@ -369,6 +385,9 @@ public struct ScanResult: Codable, Equatable {
     /// When the scan completed
     public let completedAt: Date
 
+    /// Photos that failed to hash (maps photo ID to error message)
+    public let failedPhotos: [String: String]
+
     public init(
         totalPhotos: Int,
         duplicateGroupCount: Int,
@@ -377,7 +396,8 @@ public struct ScanResult: Codable, Equatable {
         mode: DetectionMode,
         similarityThreshold: Double?,
         duration: TimeInterval,
-        completedAt: Date = Date()
+        completedAt: Date = Date(),
+        failedPhotos: [String: String] = [:]
     ) {
         self.totalPhotos = totalPhotos
         self.duplicateGroupCount = duplicateGroupCount
@@ -387,5 +407,6 @@ public struct ScanResult: Codable, Equatable {
         self.similarityThreshold = similarityThreshold
         self.duration = duration
         self.completedAt = completedAt
+        self.failedPhotos = failedPhotos
     }
 }

@@ -47,6 +47,18 @@ final class ProgressDisplay {
     /// Last progress value to avoid redundant updates.
     private var lastProgress: Double = -1
 
+    /// Current phase being displayed.
+    private var currentPhase: ScanProgress.Phase?
+
+    /// When the current phase started.
+    private var phaseStartTime: Date?
+
+    /// Cached hash count for the current phase (for summary).
+    private var phaseCachedCount: Int = 0
+
+    /// New hash count for the current phase (for summary).
+    private var phaseNewCount: Int = 0
+
     // MARK: - Initialization
 
     /// Creates a new ProgressDisplay with the specified output mode.
@@ -81,12 +93,30 @@ final class ProgressDisplay {
 
     /// Displays verbose progress output.
     private func displayVerbose(progress: ScanProgress) {
+        // Check for phase change
+        if progress.phase != currentPhase {
+            handlePhaseChange(to: progress.phase, progress: progress)
+        }
+
+        // Update cache counts for summary
+        if progress.cachedHashCount > 0 || progress.newHashCount > 0 {
+            phaseCachedCount = progress.cachedHashCount
+            phaseNewCount = progress.newHashCount
+        }
+
         let phaseName = phaseName(for: progress.phase)
         let percent = Formatting.formatPercent(progress.progress)
         let processed = Formatting.formatNumber(progress.processedPhotos)
         let total = Formatting.formatNumber(progress.totalPhotos)
 
-        let line = "[\(phaseName)] \(percent) - \(processed) / \(total) photos processed"
+        var line = "[\(phaseName)] \(percent) - \(processed) / \(total) photos"
+
+        // Add cache info during hashing phase if we have incremental data
+        if progress.phase == .hashing && (progress.cachedHashCount > 0 || progress.newHashCount > 0) {
+            let cached = Formatting.formatNumber(progress.cachedHashCount)
+            let newCount = Formatting.formatNumber(progress.newHashCount)
+            line += " (cached: \(cached), new: \(newCount))"
+        }
 
         if isTTY {
             clearLine()
@@ -101,6 +131,17 @@ final class ProgressDisplay {
 
     /// Displays normal progress output with a progress bar.
     private func displayNormal(progress: ScanProgress) {
+        // Check for phase change
+        if progress.phase != currentPhase {
+            handlePhaseChange(to: progress.phase, progress: progress)
+        }
+
+        // Update cache counts for summary
+        if progress.cachedHashCount > 0 || progress.newHashCount > 0 {
+            phaseCachedCount = progress.cachedHashCount
+            phaseNewCount = progress.newHashCount
+        }
+
         // Only update if progress changed significantly (avoid flicker)
         let progressPercent = (progress.progress * 100).rounded()
         if progressPercent == (lastProgress * 100).rounded() && progress.phase != .complete {
@@ -127,6 +168,48 @@ final class ProgressDisplay {
         }
 
         lastLineLength = line.count
+    }
+
+    /// Handles a phase change by printing the completed phase with timing.
+    private func handlePhaseChange(to newPhase: ScanProgress.Phase, progress: ScanProgress) {
+        // Print completion of previous phase with timing
+        if let oldPhase = currentPhase, let startTime = phaseStartTime {
+            let duration = Date().timeIntervalSince(startTime)
+            let durationStr = Formatting.formatDuration(duration)
+
+            // Move to new line if we were updating in place
+            if isTTY && lastLineLength > 0 {
+                print()
+            }
+
+            var completionLine = "[\(phaseName(for: oldPhase))] Complete - \(durationStr)"
+
+            // Add cache summary for hashing phase
+            if oldPhase == .hashing && (phaseCachedCount > 0 || phaseNewCount > 0) {
+                let cached = Formatting.formatNumber(phaseCachedCount)
+                let newCount = Formatting.formatNumber(phaseNewCount)
+                completionLine += " (cached: \(cached), computed: \(newCount))"
+            }
+
+            print(completionLine)
+            lastLineLength = 0
+
+            // Reset cache counts for next phase
+            phaseCachedCount = 0
+            phaseNewCount = 0
+        }
+
+        // Print start of new phase
+        if newPhase != .complete {
+            let startLine = "[\(phaseName(for: newPhase))] Starting..."
+            print(startLine)
+            lastLineLength = 0
+        }
+
+        // Update tracking
+        currentPhase = newPhase
+        phaseStartTime = Date()
+        lastProgress = -1
     }
 
     /// Renders a progress bar string for the given progress value.
@@ -158,11 +241,36 @@ final class ProgressDisplay {
 
     /// Moves to a new line after progress is complete.
     func finish() {
-        if isTTY && lastLineLength > 0 {
+        // Print final phase completion with timing
+        if let oldPhase = currentPhase, oldPhase != .complete, let startTime = phaseStartTime {
+            let duration = Date().timeIntervalSince(startTime)
+            let durationStr = Formatting.formatDuration(duration)
+
+            // Move to new line if we were updating in place
+            if isTTY && lastLineLength > 0 {
+                print()
+            }
+
+            var completionLine = "[\(phaseName(for: oldPhase))] Complete - \(durationStr)"
+
+            // Add cache summary for hashing phase
+            if oldPhase == .hashing && (phaseCachedCount > 0 || phaseNewCount > 0) {
+                let cached = Formatting.formatNumber(phaseCachedCount)
+                let newCount = Formatting.formatNumber(phaseNewCount)
+                completionLine += " (cached: \(cached), computed: \(newCount))"
+            }
+
+            print(completionLine)
+        } else if isTTY && lastLineLength > 0 {
             print() // Move to new line
         }
+
         lastLineLength = 0
         lastProgress = -1
+        currentPhase = nil
+        phaseStartTime = nil
+        phaseCachedCount = 0
+        phaseNewCount = 0
     }
 
     // MARK: - Phase Names
@@ -170,6 +278,8 @@ final class ProgressDisplay {
     /// Returns a human-readable name for a scan phase.
     private func phaseName(for phase: ScanProgress.Phase) -> String {
         switch phase {
+        case .loading:
+            return "Loading photos"
         case .hashing:
             return "Hashing"
         case .embedding:

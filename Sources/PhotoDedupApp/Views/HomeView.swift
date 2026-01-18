@@ -223,6 +223,15 @@ struct HomeView: View {
             systemImage: "magnifyingglass"
         ) {
             VStack(spacing: 20) {
+                // Phase LED indicators (all unlit before scan)
+                PhaseIndicatorRow(
+                    currentPhase: nil,
+                    isEmbeddingEnabled: scanViewModel.isEmbeddingEnabled
+                )
+                .padding()
+                .background(Color(nsColor: .controlBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+
                 // Mode picker
                 modePickerRow
 
@@ -230,6 +239,9 @@ struct HomeView: View {
                 if scanViewModel.mode == .full {
                     thresholdSliderRow
                 }
+
+                // Fresh scan toggle
+                freshScanToggleRow
 
                 // Start scan button
                 Button {
@@ -315,6 +327,25 @@ struct HomeView: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
+    @ViewBuilder
+    private var freshScanToggleRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle(isOn: $scanViewModel.freshScan) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Fresh Scan")
+                        .font(.subheadline)
+                    Text("Clear cached data and re-hash all photos")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .disabled(scanViewModel.areControlsDisabled)
+        }
+        .padding()
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
     // MARK: - Scan Progress Section
 
     @ViewBuilder
@@ -324,6 +355,15 @@ struct HomeView: View {
             systemImage: "arrow.triangle.2.circlepath"
         ) {
             VStack(spacing: 20) {
+                // Phase LED indicators
+                PhaseIndicatorRow(
+                    currentPhase: scanViewModel.progress?.phase,
+                    isEmbeddingEnabled: scanViewModel.isEmbeddingEnabled
+                )
+                .padding()
+                .background(Color(nsColor: .controlBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+
                 // Phase description
                 HStack {
                     Text("Phase")

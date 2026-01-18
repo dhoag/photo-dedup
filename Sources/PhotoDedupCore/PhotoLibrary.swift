@@ -19,6 +19,9 @@ public struct PhotoMetadata: Equatable, Sendable {
     /// Original creation date from photo metadata.
     public let creationDate: Date?
 
+    /// When the photo was last modified in Photos.app.
+    public let modificationDate: Date?
+
     /// File size in bytes (may be nil for iCloud-only assets).
     public let fileSize: Int64?
 
@@ -44,6 +47,7 @@ public struct PhotoMetadata: Equatable, Sendable {
         pixelWidth: Int,
         pixelHeight: Int,
         creationDate: Date? = nil,
+        modificationDate: Date? = nil,
         fileSize: Int64? = nil,
         isCloudAsset: Bool = false,
         isLivePhoto: Bool = false,
@@ -55,6 +59,7 @@ public struct PhotoMetadata: Equatable, Sendable {
         self.pixelWidth = pixelWidth
         self.pixelHeight = pixelHeight
         self.creationDate = creationDate
+        self.modificationDate = modificationDate
         self.fileSize = fileSize
         self.isCloudAsset = isCloudAsset
         self.isLivePhoto = isLivePhoto
@@ -356,6 +361,92 @@ public final class PhotoLibraryManager: @unchecked Sendable {
 
             // Yield to allow other tasks to run
             await Task.yield()
+        }
+
+        return assets
+    }
+
+    /// Fetches just the photo IDs (localIdentifiers) without loading full assets.
+    ///
+    /// This is a lightweight operation useful for checking which photos exist
+    /// in the library without the overhead of loading PHAsset metadata.
+    ///
+    /// - Returns: A set of photo localIdentifiers.
+    /// - Throws: `PhotoLibraryError` if authorization fails.
+    public func fetchAllPhotoIds() async throws -> Set<String> {
+        guard isAuthorized else {
+            throw PhotoLibraryError.authorizationDenied
+        }
+
+        let options = PHFetchOptions()
+        options.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.image.rawValue)
+
+        let fetchResult = PHAsset.fetchAssets(with: options)
+        var ids = Set<String>()
+        ids.reserveCapacity(fetchResult.count)
+
+        fetchResult.enumerateObjects { asset, _, _ in
+            ids.insert(asset.localIdentifier)
+        }
+
+        return ids
+    }
+
+    /// Fetches specific photos by their localIdentifiers.
+    ///
+    /// This is useful for loading only the photos that need processing,
+    /// rather than loading the entire library.
+    ///
+    /// - Parameter ids: The localIdentifiers of photos to fetch.
+    /// - Returns: An array of PHAsset objects for the requested IDs.
+    /// - Throws: `PhotoLibraryError` if authorization fails.
+    public func fetchPhotos(byIds ids: [String]) async throws -> [PHAsset] {
+        guard isAuthorized else {
+            throw PhotoLibraryError.authorizationDenied
+        }
+
+        guard !ids.isEmpty else {
+            return []
+        }
+
+        let fetchResult = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
+        var assets: [PHAsset] = []
+        assets.reserveCapacity(fetchResult.count)
+
+        fetchResult.enumerateObjects { asset, _, _ in
+            assets.append(asset)
+        }
+
+        return assets
+    }
+
+    /// Fetches photos modified since a given date.
+    ///
+    /// This is a fast query that only returns photos whose modificationDate
+    /// is after the specified timestamp. Used for incremental scan optimization.
+    ///
+    /// - Parameter date: The timestamp to check against.
+    /// - Returns: An array of PHAsset objects that were modified after the date.
+    /// - Throws: `PhotoLibraryError` if authorization fails.
+    public func fetchPhotosModifiedSince(_ date: Date) async throws -> [PHAsset] {
+        guard isAuthorized else {
+            throw PhotoLibraryError.authorizationDenied
+        }
+
+        let options = PHFetchOptions()
+        options.predicate = NSPredicate(
+            format: "mediaType == %d AND modificationDate > %@",
+            PHAssetMediaType.image.rawValue,
+            date as NSDate
+        )
+        options.sortDescriptors = [NSSortDescriptor(key: "modificationDate", ascending: true)]
+
+        let fetchResult = PHAsset.fetchAssets(with: options)
+        var assets: [PHAsset] = []
+        assets.reserveCapacity(fetchResult.count)
+
+        fetchResult.enumerateObjects { asset, _, _ in
+            assets.append(asset)
         }
 
         return assets
@@ -706,6 +797,7 @@ public final class PhotoLibraryManager: @unchecked Sendable {
             pixelWidth: asset.pixelWidth,
             pixelHeight: asset.pixelHeight,
             creationDate: asset.creationDate,
+            modificationDate: asset.modificationDate,
             fileSize: fileSize,
             isCloudAsset: isCloudAsset,
             isLivePhoto: isLivePhoto,
@@ -950,6 +1042,7 @@ extension PhotoLibraryManager {
             pixelCount: meta.pixelCount,
             fileSize: meta.fileSize,
             createdAt: meta.creationDate,
+            modificationDate: meta.modificationDate,
             indexedAt: Date(),
             isLivePhoto: meta.isLivePhoto,
             isRAW: meta.isRAW,

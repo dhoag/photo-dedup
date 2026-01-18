@@ -193,6 +193,22 @@ public final class DatabaseManager: @unchecked Sendable {
             }
         }
 
+        // Add modificationDate for incremental hashing
+        migrator.registerMigration("v4_addModificationDate") { db in
+            try db.alter(table: "photos") { t in
+                t.add(column: "modificationDate", .datetime)
+            }
+        }
+
+        // Add scan_metadata table for fast-path optimization
+        migrator.registerMigration("v5_addScanMetadata") { db in
+            try db.create(table: "scan_metadata") { t in
+                t.column("id", .integer).primaryKey()
+                t.column("lastScanPhotoCount", .integer).notNull()
+                t.column("lastScanTimestamp", .datetime).notNull()
+            }
+        }
+
         return migrator
     }
 }
@@ -310,6 +326,67 @@ extension DatabaseManager {
             }
             photo.embedding = embedding
             try photo.update(db)
+        }
+    }
+
+    /// Deletes photos from the database that are not in the provided set of IDs.
+    /// - Parameter validIds: The set of photo IDs that should be kept.
+    /// - Returns: The number of photos deleted.
+    @discardableResult
+    public func deleteStalePhotos(keepingIds validIds: Set<String>) throws -> Int {
+        let db = try writer()
+        return try db.write { db in
+            // Count before
+            let beforeCount = try Photo.fetchCount(db)
+
+            // Delete photos not in the valid set
+            if validIds.isEmpty {
+                // Delete all if no valid IDs
+                try Photo.deleteAll(db)
+            } else {
+                // Get all photo IDs
+                let allIds = try String.fetchAll(db, sql: "SELECT id FROM photos")
+                let staleIds = allIds.filter { !validIds.contains($0) }
+
+                // Delete in batches to avoid SQLite parameter limits
+                let batchSize = 500
+                for batch in stride(from: 0, to: staleIds.count, by: batchSize) {
+                    let end = min(batch + batchSize, staleIds.count)
+                    let batchIds = Array(staleIds[batch..<end])
+                    let placeholders = batchIds.map { _ in "?" }.joined(separator: ", ")
+                    try db.execute(
+                        sql: "DELETE FROM photos WHERE id IN (\(placeholders))",
+                        arguments: StatementArguments(batchIds)
+                    )
+                }
+            }
+
+            // Count after
+            let afterCount = try Photo.fetchCount(db)
+            return beforeCount - afterCount
+        }
+    }
+
+    /// Clears all photo hash and embedding data for a fresh re-scan.
+    /// This preserves the photos table structure but clears computed data.
+    public func clearPhotoComputedData() throws {
+        let db = try writer()
+        try db.write { db in
+            try db.execute(sql: """
+                UPDATE photos
+                SET hash = NULL,
+                    embedding = NULL,
+                    qualityScore = NULL,
+                    indexedAt = NULL
+            """)
+        }
+    }
+
+    /// Deletes all photos from the database.
+    public func deleteAllPhotos() throws {
+        let db = try writer()
+        try db.write { db in
+            try Photo.deleteAll(db)
         }
     }
 }
@@ -523,6 +600,71 @@ extension DatabaseManager {
         return try db.read { db in
             let count = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM scan_checkpoint")
             return (count ?? 0) > 0
+        }
+    }
+}
+
+// MARK: - Scan Metadata Operations
+
+/// Metadata about the last successful scan, used for fast-path optimization.
+public struct ScanMetadata: Equatable {
+    /// Number of photos in the library at last scan.
+    public let lastScanPhotoCount: Int
+
+    /// Timestamp of the last successful scan.
+    public let lastScanTimestamp: Date
+
+    public init(lastScanPhotoCount: Int, lastScanTimestamp: Date) {
+        self.lastScanPhotoCount = lastScanPhotoCount
+        self.lastScanTimestamp = lastScanTimestamp
+    }
+}
+
+extension DatabaseManager {
+
+    /// Saves scan metadata after a successful scan.
+    /// - Parameter metadata: The scan metadata to save.
+    public func saveScanMetadata(_ metadata: ScanMetadata) throws {
+        let db = try writer()
+        try db.write { db in
+            // Delete any existing metadata
+            try db.execute(sql: "DELETE FROM scan_metadata")
+
+            // Insert new metadata
+            try db.execute(
+                sql: "INSERT INTO scan_metadata (id, lastScanPhotoCount, lastScanTimestamp) VALUES (1, ?, ?)",
+                arguments: [metadata.lastScanPhotoCount, metadata.lastScanTimestamp]
+            )
+        }
+    }
+
+    /// Retrieves the saved scan metadata, if any.
+    /// - Returns: The scan metadata if it exists, nil otherwise.
+    public func fetchScanMetadata() throws -> ScanMetadata? {
+        let db = try writer()
+        return try db.read { db in
+            let row = try Row.fetchOne(db, sql: "SELECT lastScanPhotoCount, lastScanTimestamp FROM scan_metadata WHERE id = 1")
+            guard let count = row?["lastScanPhotoCount"] as? Int,
+                  let timestamp = row?["lastScanTimestamp"] as? Date else {
+                return nil
+            }
+            return ScanMetadata(lastScanPhotoCount: count, lastScanTimestamp: timestamp)
+        }
+    }
+
+    /// Deletes any saved scan metadata.
+    public func deleteScanMetadata() throws {
+        let db = try writer()
+        try db.write { db in
+            try db.execute(sql: "DELETE FROM scan_metadata")
+        }
+    }
+
+    /// Returns the count of indexed photos in the database.
+    public func fetchPhotoCount() throws -> Int {
+        let db = try writer()
+        return try db.read { db in
+            try Photo.fetchCount(db)
         }
     }
 }

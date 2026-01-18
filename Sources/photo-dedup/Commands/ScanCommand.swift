@@ -75,12 +75,6 @@ struct ScanCommand: AsyncParsableCommand {
             throw ExitCode.failure
         }
 
-        // Check if full mode is requested (not yet implemented)
-        if detectionMode == .full {
-            display.printError("Full mode (visual similarity) is not yet implemented. Use 'exact' mode.")
-            throw ExitCode.failure
-        }
-
         let finder = DuplicateFinder()
 
         // Handle fresh flag - clear any saved checkpoint
@@ -130,10 +124,11 @@ struct ScanCommand: AsyncParsableCommand {
                     display.update(progress: progress)
                 }
             } else {
-                // Fresh scan
+                // Fresh scan (pass fresh flag to clear cached hashes)
                 result = try await finder.scan(
                     mode: detectionMode,
-                    similarityThreshold: Float(threshold)
+                    similarityThreshold: Float(threshold),
+                    freshScan: fresh
                 ) { progress in
                     display.update(progress: progress)
                 }
@@ -211,6 +206,17 @@ struct ScanCommand: AsyncParsableCommand {
         print("  Mode: \(result.mode.rawValue)")
         print("  Duration: \(Formatting.formatDuration(result.duration))")
         print()
+
+        // Show failed photos if any
+        if !result.failedPhotos.isEmpty {
+            print("Failed Photos (\(result.failedPhotos.count)):")
+            for (photoId, error) in result.failedPhotos.sorted(by: { $0.key < $1.key }) {
+                print("  - \(photoId): \(error)")
+            }
+            print()
+            print("Note: These photos will be retried on each scan until resolved.")
+            print()
+        }
 
         if result.duplicateGroupCount > 0 {
             print("Next steps:")
