@@ -29,7 +29,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << 'EOF'
     <key>CFBundleExecutable</key>
     <string>PhotoDedupApp</string>
     <key>CFBundleIdentifier</key>
-    <string>com.photo-dedup.app</string>
+    <string>com.davehoag.photo-dedup.app</string>
     <key>CFBundleName</key>
     <string>Photo Dedup</string>
     <key>CFBundleVersion</key>

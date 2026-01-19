@@ -21,11 +21,11 @@ final class ScanViewModel {
 
     /// The similarity threshold for visual duplicate detection (0.80 - 0.99).
     /// Only used when mode is `.full`.
-    var threshold: Float = 0.95 {
-        didSet {
-            // Clamp to valid range
-            threshold = min(max(threshold, 0.80), 0.99)
-        }
+    /// Uses backing storage to avoid infinite recursion with @Observable.
+    private var _thresholdStorage: Float = 0.95
+    var threshold: Float {
+        get { _thresholdStorage }
+        set { _thresholdStorage = min(max(newValue, 0.80), 0.99) }
     }
 
     /// Whether to perform a fresh scan (clear cached data).

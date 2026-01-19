@@ -14,16 +14,19 @@ struct PhotoDedupApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            RootView()
                 .frame(
-                    minWidth: 800,
+                    minWidth: 900,
                     minHeight: 600
                 )
         }
         .windowStyle(.automatic)
         .windowResizability(.contentMinSize)
         .commands {
-            // Add app-specific commands
+            // Photo Dedup keyboard shortcuts and menu commands
+            PhotoDedupCommands()
+
+            // About panel
             CommandGroup(replacing: .appInfo) {
                 Button("About Photo Dedup") {
                     NSApplication.shared.orderFrontStandardAboutPanel(
@@ -38,6 +41,6 @@ struct PhotoDedupApp: App {
                 }
             }
         }
-        .defaultSize(width: 1000, height: 700)
+        .defaultSize(width: 1200, height: 800)
     }
 }
