@@ -4,32 +4,29 @@ A macOS application for finding and removing duplicate photos from your Mac Phot
 
 ## Requirements
 
-- macOS 13 (Ventura) or later
-- Xcode Command Line Tools or Xcode
+- macOS 14 (Sonoma) or later
+- Xcode Command Line Tools
 
-## Usage
+## Quick Start
 
-# Build
+```bash
+# Build CLI
 swift build
 
-# CLI
+# CLI commands
 .build/debug/photo-dedup scan --mode exact
 .build/debug/photo-dedup report
 .build/debug/photo-dedup clean --dry-run
 
-# GUI
-# You need a full bundle build in order to access the photo library
-rm -rf ~/Library/Developer/Xcode/DerivedData/*PhotoDedup*
-rm -rf .xcode-build
-rm -rf .build
-xcodebuild -project PhotoDedupApp.xcodeproj -scheme PhotoDedupApp -configuration Debug -derivedDataPath .xcode-build build
-open .xcode-build/Build/Products/Debug/PhotoDedupApp.app
+# Build and run GUI app
+./build-app.sh && open PhotoDedupApp.app
 
-# To build the final release use -configuration Release
-open .xcode-build/Build/Products/Release/PhotoDedupApp.app
+# Clean build (if needed)
+rm -rf .build && ./build-app.sh
 
 # Debug the UI
-PHOTO_DEDUP_DEBUG_THUMBS=1 PHOTO_DEDUP_DEBUG_OVERLAY=1 open .xcode-build/Build/Products/Debug/PhotoDedupApp.app
+PHOTO_DEDUP_DEBUG_THUMBS=1 PHOTO_DEDUP_DEBUG_OVERLAY=1 .build/release/PhotoDedupApp
+```
 
 # Documentation
 
@@ -196,6 +193,7 @@ To grant access:
 ```
 photo-dedup/
 ├── Package.swift                 # Swift Package manifest
+├── build-app.sh                  # Builds .app bundle for GUI
 ├── Sources/
 │   ├── PhotoDedupCore/          # Shared library
 │   │   ├── PhotoLibrary.swift   # PhotoKit access layer
@@ -292,20 +290,20 @@ The native macOS GUI application provides:
 
 ### Building the GUI
 
+The GUI requires an `.app` bundle to access the Photos library (for macOS permissions).
+
 ```bash
-# Build the app
-swift build --product PhotoDedupApp
+# Build and run the app
+./build-app.sh && open PhotoDedupApp.app
 
-# Run the binary directly (SwiftPM does not produce a .app bundle)
-.build/debug/PhotoDedupApp
-
-# Build a .app bundle from the command line
-xcodebuild -project PhotoDedupApp.xcodeproj -scheme PhotoDedupApp -configuration Debug -derivedDataPath ./.xcode-build build
-open ./.xcode-build/Build/Products/Debug/PhotoDedupApp.app
-
-# Or open in Xcode to build a .app bundle
-open Package.swift
+# Clean build
+rm -rf .build && ./build-app.sh
 ```
+
+The `build-app.sh` script:
+1. Builds with Swift Package Manager (`swift build -c release`)
+2. Creates the `.app` bundle structure with Info.plist
+3. Copies the executable into the bundle
 
 ## License
 

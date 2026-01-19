@@ -680,12 +680,6 @@ final class DuplicatesViewModel {
         // Get IDs of groups eligible for deletion
         let eligibleGroupIds = Set(groupsEligibleForDeletion.map { $0.id })
 
-        // Debug: Log initial state
-        print("🔴 deleteMarked: Starting deletion")
-        print("🔴 deleteMarked: Total groups: \(self.groups.count)")
-        print("🔴 deleteMarked: Eligible group IDs: \(eligibleGroupIds)")
-        print("🔴 deleteMarked: Trust mode: \(self.trustModeEnabled)")
-
         do {
             // Collect photos to delete only from eligible groups
             var assetsToDelete: [PHAsset] = []
@@ -703,26 +697,16 @@ final class DuplicatesViewModel {
                 }
             }
 
-            // Debug: Log collected data
-            print("🔴 deleteMarked: Assets to delete: \(assetsToDelete.count)")
-            print("🔴 deleteMarked: Deletion entries: \(deletionEntries.count)")
-
             // Delete from Photos library
             try await photoLibrary.deletePhotos(assetsToDelete)
-            print("🔴 deleteMarked: Photos library deletion completed")
 
             // Log deletions
             try database.saveDeletionLogEntries(deletionEntries)
 
             // Clean up database: remove deleted photos from groups and remove empty groups
             let deletedPhotoIds = deletionEntries.map { $0.photoId }
-            print("🔴 deleteMarked: Deleted photo IDs: \(deletedPhotoIds.count)")
-
             try database.deleteGroupMembers(photoIds: deletedPhotoIds)
-            print("🔴 deleteMarked: Group members deleted from DB")
-
-            let cleanedUpCount = try database.cleanupSingleMemberGroups()
-            print("🔴 deleteMarked: Cleaned up \(cleanedUpCount) groups from DB")
+            try database.cleanupSingleMemberGroups()
 
             // Rebuild groups array to ensure SwiftUI detects changes
             let deletedPhotoIdSet = Set(deletedPhotoIds)
@@ -743,23 +727,15 @@ final class DuplicatesViewModel {
                 }
             }
 
-            // Debug: Log rebuild results
-            print("🔴 deleteMarked: Updated groups count: \(updatedGroups.count) (was \(self.groups.count))")
-
             // Assign new array to trigger observation
             groups = updatedGroups
-            print("🔴 deleteMarked: Groups array updated, now have \(self.groups.count) groups")
 
             // Update selection if needed
             if let id = selectedGroupId, !groups.contains(where: { $0.id == id }) {
                 selectedGroupId = groups.first?.id
-                print("🔴 deleteMarked: Selection updated to \(String(describing: self.selectedGroupId))")
             }
 
-            print("🔴 deleteMarked: Deletion completed successfully")
-
         } catch {
-            print("🔴 deleteMarked: ERROR - \(error.localizedDescription)")
             handleError(error)
         }
 
