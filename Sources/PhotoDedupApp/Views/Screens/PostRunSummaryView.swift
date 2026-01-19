@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotoDedupCore
 
 // MARK: - PostRunSummaryView
 
@@ -7,7 +8,8 @@ import SwiftUI
 ///
 /// Displays:
 /// - "Cleanup Complete" title
-/// - StatCard showing removed items count
+/// - StatCard showing session removed items count
+/// - StatCard showing all-time removed items count
 /// - Undo Last Run button
 /// - Run Again and Browse Results buttons
 /// - Toast overlay with undo action
@@ -22,8 +24,11 @@ struct PostRunSummaryView: View {
     /// Whether to show the success toast.
     @State private var showToast: Bool = false
 
-    /// Number of items removed in the cleanup.
-    @State private var removedCount: Int = 388
+    /// Number of items removed in this session.
+    @State private var sessionRemovedCount: Int = 0
+
+    /// Total number of items removed all-time.
+    @State private var allTimeRemovedCount: Int = 0
 
     /// Whether an undo operation is in progress.
     @State private var isUndoing: Bool = false
@@ -37,12 +42,17 @@ struct PostRunSummaryView: View {
 
     /// Message for the toast notification.
     private var toastMessage: String {
-        "\(removedCount) items moved to Recently Deleted"
+        "\(sessionRemovedCount) items moved to Recently Deleted"
     }
 
-    /// Display value for the stat card.
-    private var removedItemsText: String {
-        "\(removedCount) items"
+    /// Display value for the session stat card.
+    private var sessionRemovedText: String {
+        "\(sessionRemovedCount) photos"
+    }
+
+    /// Display value for the all-time stat card.
+    private var allTimeRemovedText: String {
+        "\(allTimeRemovedCount) photos"
     }
 
     // MARK: - Body
@@ -59,7 +69,7 @@ struct PostRunSummaryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(PDTokens.Colors.background)
         .onAppear {
-            // Show toast when view appears
+            loadCounts()
             showToastWithDelay()
         }
     }
@@ -110,13 +120,25 @@ struct PostRunSummaryView: View {
 
     @ViewBuilder
     private var statCardSection: some View {
-        StatCard(
-            title: "Removed",
-            value: removedItemsText,
-            subtext: "Moved to Recently Deleted",
-            icon: "trash"
-        )
-        .frame(maxWidth: 320)
+        HStack(spacing: PDTokens.Spacing.lg) {
+            // Session removed stat
+            StatCard(
+                title: "This Session",
+                value: sessionRemovedText,
+                subtext: "Moved to Recently Deleted",
+                icon: "trash"
+            )
+            .frame(maxWidth: 280)
+
+            // All-time removed stat
+            StatCard(
+                title: "All Time",
+                value: allTimeRemovedText,
+                subtext: "Total photos cleaned up",
+                icon: "chart.bar.fill"
+            )
+            .frame(maxWidth: 280)
+        }
     }
 
     // MARK: - Undo Button Section
@@ -188,6 +210,24 @@ struct PostRunSummaryView: View {
 
     // MARK: - Actions
 
+    /// Loads the session and all-time deletion counts.
+    private func loadCounts() {
+        // Load session count from AppState
+        sessionRemovedCount = appState?.sessionDeletionCount ?? 0
+
+        // Load all-time count from database
+        do {
+            let database = DatabaseManager.shared
+            if !database.isOpen {
+                try database.open()
+            }
+            allTimeRemovedCount = try database.fetchTotalDeletionCount()
+        } catch {
+            // On error, show 0
+            allTimeRemovedCount = 0
+        }
+    }
+
     /// Shows the toast with a slight delay for better UX.
     private func showToastWithDelay() {
         // Small delay before showing toast
@@ -220,7 +260,7 @@ struct PostRunSummaryView: View {
             // After undo, could transition back to reviewing or show confirmation
             // For now, just reset the count visually
             withAnimation {
-                removedCount = 0
+                sessionRemovedCount = 0
             }
         }
     }

@@ -305,6 +305,3 @@ The `build-app.sh` script:
 2. Creates the `.app` bundle structure with Info.plist
 3. Copies the executable into the bundle
 
-## License
-
-MIT

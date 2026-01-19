@@ -17,6 +17,9 @@ struct PhotoDedupCommands: Commands {
     // MARK: - Commands Body
 
     var body: some Commands {
+        // Navigation menu
+        navigationMenuCommands
+
         // View menu additions
         viewMenuCommands
 
@@ -55,6 +58,52 @@ struct PhotoDedupCommands: Commands {
                 // This menu item provides discoverability for the Cmd+F shortcut
             }
             .keyboardShortcut("f", modifiers: .command)
+        }
+    }
+
+    // MARK: - Navigation Menu
+
+    /// Whether navigation to results/review/complete is enabled.
+    /// True if there are current scan results OR prior scan results in the database.
+    private var hasResults: Bool {
+        guard let appState = appState else { return false }
+        return appState.scanState.lastResult != nil || appState.journey.hasPriorScanResults
+    }
+
+    @CommandsBuilder
+    private var navigationMenuCommands: some Commands {
+        CommandMenu("Navigate") {
+            Button("Home") {
+                appState?.navigateTo(.welcome)
+            }
+            .keyboardShortcut("1", modifiers: .command)
+            .disabled(appState == nil)
+
+            Button("Rescan") {
+                appState?.navigateTo(.scanning)
+            }
+            .keyboardShortcut("r", modifiers: [.command, .shift])
+            .disabled(appState == nil)
+
+            Divider()
+
+            Button("Results") {
+                appState?.navigateTo(.resultsSummary)
+            }
+            .keyboardShortcut("2", modifiers: .command)
+            .disabled(appState == nil || !hasResults)
+
+            Button("Review") {
+                appState?.navigateTo(.reviewing)
+            }
+            .keyboardShortcut("3", modifiers: .command)
+            .disabled(appState == nil || !hasResults)
+
+            Button("Apply Changes") {
+                appState?.navigateTo(.postRunSummary)
+            }
+            .keyboardShortcut("4", modifiers: .command)
+            .disabled(appState == nil || !hasResults)
         }
     }
 }

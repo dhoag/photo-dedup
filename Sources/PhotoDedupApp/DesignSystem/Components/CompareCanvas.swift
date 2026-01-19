@@ -40,8 +40,8 @@ struct PhotoMetadata: Equatable {
 
 /// A side-by-side photo comparison component.
 ///
-/// Displays two photos with metadata, recommendation badges,
-/// and keyboard shortcut hints for quick selection.
+/// Displays two photos with metadata and recommendation badges.
+/// Selection is handled by a separate decision bar.
 ///
 /// Example:
 /// ```swift
@@ -50,9 +50,7 @@ struct PhotoMetadata: Equatable {
 ///     rightImage: image2,
 ///     recommendation: .left,
 ///     metaLeft: metadata1,
-///     metaRight: metadata2,
-///     onSelectLeft: { keepLeft() },
-///     onSelectRight: { keepRight() }
+///     metaRight: metadata2
 /// )
 /// ```
 struct CompareCanvas: View {
@@ -74,12 +72,6 @@ struct CompareCanvas: View {
     /// Metadata for the right photo.
     let metaRight: PhotoMetadata?
 
-    /// Action when left photo is selected.
-    let onSelectLeft: (() -> Void)?
-
-    /// Action when right photo is selected.
-    let onSelectRight: (() -> Void)?
-
     // MARK: - State
 
     @State private var hoveredSide: RecommendationSide?
@@ -91,17 +83,13 @@ struct CompareCanvas: View {
         rightImage: NSImage? = nil,
         recommendation: RecommendationSide? = nil,
         metaLeft: PhotoMetadata? = nil,
-        metaRight: PhotoMetadata? = nil,
-        onSelectLeft: (() -> Void)? = nil,
-        onSelectRight: (() -> Void)? = nil
+        metaRight: PhotoMetadata? = nil
     ) {
         self.leftImage = leftImage
         self.rightImage = rightImage
         self.recommendation = recommendation
         self.metaLeft = metaLeft
         self.metaRight = metaRight
-        self.onSelectLeft = onSelectLeft
-        self.onSelectRight = onSelectRight
     }
 
     // MARK: - Body
@@ -113,9 +101,7 @@ struct CompareCanvas: View {
                 image: leftImage,
                 metadata: metaLeft,
                 isRecommended: recommendation == .left,
-                shortcutKey: "1",
-                side: .left,
-                onSelect: onSelectLeft
+                side: .left
             )
 
             // Divider
@@ -128,9 +114,7 @@ struct CompareCanvas: View {
                 image: rightImage,
                 metadata: metaRight,
                 isRecommended: recommendation == .right,
-                shortcutKey: "2",
-                side: .right,
-                onSelect: onSelectRight
+                side: .right
             )
         }
         .padding(DesignTokens.Spacing.md)
@@ -145,9 +129,7 @@ struct CompareCanvas: View {
         image: NSImage?,
         metadata: PhotoMetadata?,
         isRecommended: Bool,
-        shortcutKey: String,
-        side: RecommendationSide,
-        onSelect: (() -> Void)?
+        side: RecommendationSide
     ) -> some View {
         let isHovered = hoveredSide == side
 
@@ -176,15 +158,6 @@ struct CompareCanvas: View {
             // Metadata section
             if let metadata = metadata {
                 metadataView(metadata: metadata)
-            }
-
-            // Selection button with keyboard hint
-            if let action = onSelect {
-                selectionButton(
-                    shortcutKey: shortcutKey,
-                    isRecommended: isRecommended,
-                    action: action
-                )
             }
         }
         .frame(maxWidth: .infinity)
@@ -264,55 +237,6 @@ struct CompareCanvas: View {
         }
     }
 
-    // MARK: - Selection Button
-
-    @ViewBuilder
-    private func selectionButton(
-        shortcutKey: String,
-        isRecommended: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: DesignTokens.Spacing.sm) {
-                Text("Keep This")
-                    .font(DesignTokens.Typography.bodyMedium)
-
-                // Keyboard shortcut hint
-                Text(shortcutKey)
-                    .font(DesignTokens.Typography.meta)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        RoundedRectangle(cornerRadius: 4)
-                            .fill(Color.white.opacity(0.15))
-                    )
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, DesignTokens.Spacing.sm)
-        }
-        .buttonStyle(CompareButtonStyle(isRecommended: isRecommended))
-    }
-}
-
-// MARK: - Compare Button Style
-
-/// Button style for selection buttons in CompareCanvas.
-private struct CompareButtonStyle: ButtonStyle {
-    let isRecommended: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(
-                isRecommended
-                    ? DesignTokens.Colors.successMuted
-                    : DesignTokens.Colors.accent
-            )
-            .foregroundStyle(.white)
-            .clipShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.sm))
-            .opacity(configuration.isPressed ? 0.85 : 1.0)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
-            .animation(.easeInOut(duration: 0.1), value: configuration.isPressed)
-    }
 }
 
 // MARK: - Preview
@@ -331,9 +255,7 @@ private struct CompareButtonStyle: ButtonStyle {
             resolution: "3024 x 3024",
             fileSize: 2_100_000,
             date: Date().addingTimeInterval(-86400)
-        ),
-        onSelectLeft: { print("Selected left") },
-        onSelectRight: { print("Selected right") }
+        )
     )
     .frame(width: 800, height: 500)
     .padding()
@@ -354,9 +276,7 @@ private struct CompareButtonStyle: ButtonStyle {
             resolution: "4032 x 3024",
             fileSize: 4_600_000,
             date: Date()
-        ),
-        onSelectLeft: { print("Selected left") },
-        onSelectRight: { print("Selected right") }
+        )
     )
     .frame(width: 800, height: 500)
     .padding()

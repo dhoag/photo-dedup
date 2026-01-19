@@ -187,6 +187,11 @@ final class JourneyStateManager {
     /// Currently viewing category (easy or similar)
     var currentCategory: DuplicateCategory?
 
+    // MARK: - Scan History
+
+    /// Whether there are prior scan results available (persisted across sessions)
+    private(set) var hasPriorScanResults: Bool = false
+
     // MARK: - UI State
 
     /// Whether to show the Trust Mode offer sheet
@@ -221,6 +226,7 @@ final class JourneyStateManager {
         static let similarityThreshold = "journeyState.similarityThreshold"
         static let sidebarVisible = "journeyState.sidebarVisible"
         static let inspectorVisible = "journeyState.inspectorVisible"
+        static let hasPriorScanResults = "journeyState.hasPriorScanResults"
     }
 
     // MARK: - Initialization
@@ -247,21 +253,31 @@ final class JourneyStateManager {
     /// - Returns: Whether the transition is allowed
     func canTransition(to stage: JourneyStage) -> Bool {
         switch (currentStage, stage) {
+        // From any stage, can return to welcome (reset)
+        case (_, .welcome):
+            return true
+
         // From welcome
         case (.welcome, .scanning):
             return true
+        case (.welcome, .resultsSummary):
+            return hasPriorScanResults
+        case (.welcome, .reviewing):
+            return hasPriorScanResults
+        case (.welcome, .postRunSummary):
+            return hasPriorScanResults
 
         // From scanning
         case (.scanning, .resultsSummary):
             return true
-        case (.scanning, .welcome):
-            return true // User cancelled
 
         // From results summary
         case (.resultsSummary, .reviewing):
             return true
         case (.resultsSummary, .scanning):
             return true // Re-scan
+        case (.resultsSummary, .postRunSummary):
+            return true // Skip ahead
 
         // From reviewing
         case (.reviewing, .trustOffer):
@@ -272,26 +288,34 @@ final class JourneyStateManager {
             return true
         case (.reviewing, .resultsSummary):
             return true // Go back
+        case (.reviewing, .scanning):
+            return true // Re-scan
 
         // From trust offer
         case (.trustOffer, .trustDashboard):
             return true // User accepted
         case (.trustOffer, .reviewing):
             return true // User dismissed
+        case (.trustOffer, .scanning):
+            return true // Re-scan
 
         // From trust dashboard
         case (.trustDashboard, .reviewing):
             return true
         case (.trustDashboard, .postRunSummary):
             return true
+        case (.trustDashboard, .scanning):
+            return true // Re-scan
+        case (.trustDashboard, .resultsSummary):
+            return true // Go back to results
 
         // From post-run summary
-        case (.postRunSummary, .welcome):
-            return true
         case (.postRunSummary, .scanning):
             return true
         case (.postRunSummary, .reviewing):
             return true // Continue reviewing
+        case (.postRunSummary, .resultsSummary):
+            return true // Go back to results
 
         // Same stage (no-op)
         case let (from, to) where from == to:
@@ -352,6 +376,11 @@ final class JourneyStateManager {
         let thirtyDaysAgo = Calendar.current.date(byAdding: .day, value: -30, to: Date()) ?? Date()
         metrics.sessionsWithScan = metrics.sessionsWithScan.filter { $0.date >= thirtyDaysAgo }
 
+        // Mark that prior scan results exist if completed successfully
+        if completed {
+            hasPriorScanResults = true
+        }
+
         saveState()
     }
 
@@ -381,6 +410,29 @@ final class JourneyStateManager {
         saveState()
     }
 
+    /// Marks that prior scan results exist in the database.
+    /// Call this when groups are loaded from the database.
+    func markPriorScanResultsExist() {
+        guard !hasPriorScanResults else { return }
+        hasPriorScanResults = true
+        saveState()
+    }
+
+    /// Checks the database synchronously for existing duplicate groups.
+    /// Used during init to determine if prior scan results exist.
+    private nonisolated static func checkDatabaseForGroups() -> Bool {
+        do {
+            let database = DatabaseManager.shared
+            if !database.isOpen {
+                try database.open()
+            }
+            let groups = try database.fetchAllDuplicateGroups()
+            return !groups.isEmpty
+        } catch {
+            return false
+        }
+    }
+
     // MARK: - Persistence
 
     private func saveState() {
@@ -391,6 +443,7 @@ final class JourneyStateManager {
         defaults.set(similarityThreshold, forKey: UserDefaultsKeys.similarityThreshold)
         defaults.set(sidebarVisible, forKey: UserDefaultsKeys.sidebarVisible)
         defaults.set(inspectorVisible, forKey: UserDefaultsKeys.inspectorVisible)
+        defaults.set(hasPriorScanResults, forKey: UserDefaultsKeys.hasPriorScanResults)
 
         // Encode scan types
         let scanTypeRaws = scanTypes.map { $0.rawValue }
@@ -423,6 +476,22 @@ final class JourneyStateManager {
         sidebarVisible = defaults.object(forKey: UserDefaultsKeys.sidebarVisible) as? Bool ?? true
         inspectorVisible = defaults.object(forKey: UserDefaultsKeys.inspectorVisible) as? Bool ?? false
 
+        // Load scan history
+        hasPriorScanResults = defaults.bool(forKey: UserDefaultsKeys.hasPriorScanResults)
+
+        // Infer hasPriorScanResults from existing state if not already set
+        // This handles migration for users with existing data
+        if !hasPriorScanResults {
+            // If stage is beyond scanning, user has prior results
+            let hasAdvancedStage = currentStage != .welcome && currentStage != .scanning
+            if hasAdvancedStage {
+                hasPriorScanResults = true
+            } else {
+                // Check database for existing groups
+                hasPriorScanResults = JourneyStateManager.checkDatabaseForGroups()
+            }
+        }
+
         // Load scan types
         if let scanTypeRaws = defaults.array(forKey: UserDefaultsKeys.scanTypes) as? [String] {
             scanTypes = Set(scanTypeRaws.compactMap { ScanType(rawValue: $0) })
@@ -443,6 +512,7 @@ final class JourneyStateManager {
         currentStage = .welcome
         metrics = TrustModeMetrics()
         trustModeEnabled = false
+        hasPriorScanResults = false
         scanTypes = [.easy]
         currentCategory = nil
         showTrustOfferSheet = false
@@ -459,5 +529,6 @@ final class JourneyStateManager {
         defaults.removeObject(forKey: UserDefaultsKeys.similarityThreshold)
         defaults.removeObject(forKey: UserDefaultsKeys.sidebarVisible)
         defaults.removeObject(forKey: UserDefaultsKeys.inspectorVisible)
+        defaults.removeObject(forKey: UserDefaultsKeys.hasPriorScanResults)
     }
 }

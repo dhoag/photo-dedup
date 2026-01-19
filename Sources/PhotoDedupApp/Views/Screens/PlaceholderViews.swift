@@ -156,8 +156,10 @@ struct WelcomeView: View {
         HStack {
             Spacer()
 
-            Button("Continue") {
-                appState.startScan()
+            Button("Start Scan") {
+                // Set auto-start flag and transition to scanning stage
+                appState.scanState.shouldAutoStartScan = true
+                appState.journey.transition(to: .scanning)
             }
             .pdPrimary()
         }
@@ -181,6 +183,8 @@ struct WelcomeView: View {
 
 /// Scan progress screen - Shows scan status with meaningful progress.
 /// Stage 1: Transparency during scanning.
+///
+/// User must explicitly click "Start Scan" to begin - the scan does NOT auto-start.
 struct ScanProgressView: View {
 
     // MARK: - Environment
@@ -190,6 +194,7 @@ struct ScanProgressView: View {
     // MARK: - State
 
     @State private var scanViewModel = ScanViewModel()
+    @State private var hasStarted = false
 
     // MARK: - Constants
 
@@ -212,18 +217,29 @@ struct ScanProgressView: View {
                 Spacer()
                     .frame(height: PDTokens.Spacing.xl)
 
-                // Progress stepper
-                progressStepperSection
+                if hasStarted {
+                    // Progress stepper (only after scan starts)
+                    progressStepperSection
+
+                    Spacer()
+                        .frame(height: PDTokens.Spacing.lg)
+
+                    // Progress details
+                    progressDetailsSection
+
+                    Spacer()
+                        .frame(height: PDTokens.Spacing.lg)
+
+                    // Helper text
+                    helperTextSection
+                } else {
+                    // Pre-scan info
+                    preScanInfoSection(appState: appState)
+                }
 
                 Spacer()
-                    .frame(height: PDTokens.Spacing.lg)
 
-                // Helper text
-                helperTextSection
-
-                Spacer()
-
-                // Cancel button
+                // Footer buttons
                 footerSection(appState: appState)
             }
             .padding(PDTokens.Spacing.xl)
@@ -231,7 +247,11 @@ struct ScanProgressView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(PDTokens.Colors.background)
             .task {
-                await performScan(appState: appState)
+                // Auto-start scan if flag is set (from WelcomeView's Start Scan button)
+                if appState.scanState.shouldAutoStartScan && !hasStarted {
+                    appState.scanState.shouldAutoStartScan = false
+                    await startScan(appState: appState)
+                }
             }
         } else {
             emptyStateView
@@ -242,9 +262,57 @@ struct ScanProgressView: View {
 
     @ViewBuilder
     private var titleSection: some View {
-        Text("Scanning your library")
-            .font(PDTokens.Typography.section)
-            .foregroundColor(PDTokens.Colors.textPrimary)
+        VStack(spacing: PDTokens.Spacing.sm) {
+            Image(systemName: hasStarted ? "magnifyingglass" : "photo.stack")
+                .font(.system(size: 48))
+                .foregroundColor(PDTokens.Colors.accent)
+
+            Text(hasStarted ? "Scanning your library" : "Ready to scan")
+                .font(PDTokens.Typography.title)
+                .foregroundColor(PDTokens.Colors.textPrimary)
+        }
+    }
+
+    // MARK: - Pre-Scan Info Section
+
+    @ViewBuilder
+    private func preScanInfoSection(appState: AppState) -> some View {
+        VStack(spacing: PDTokens.Spacing.lg) {
+            // Scan type summary
+            VStack(alignment: .leading, spacing: PDTokens.Spacing.sm) {
+                Text("Scan configuration:")
+                    .font(PDTokens.Typography.bodyMedium)
+                    .foregroundColor(PDTokens.Colors.textSecondary)
+
+                if appState.journey.scanTypes.contains(.easy) {
+                    HStack(spacing: PDTokens.Spacing.sm) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundColor(PDTokens.Colors.successMuted)
+                        Text("Easy duplicates (exact matches)")
+                            .font(PDTokens.Typography.body)
+                            .foregroundColor(PDTokens.Colors.textPrimary)
+                    }
+                }
+
+                if appState.journey.scanTypes.contains(.similar) {
+                    HStack(spacing: PDTokens.Spacing.sm) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundColor(PDTokens.Colors.successMuted)
+                        Text("Similar photos (visual match)")
+                            .font(PDTokens.Typography.body)
+                            .foregroundColor(PDTokens.Colors.textPrimary)
+                    }
+                }
+            }
+            .padding(PDTokens.Spacing.lg)
+            .frame(maxWidth: 400, alignment: .leading)
+            .background(PDTokens.Colors.surface)
+            .clipShape(RoundedRectangle(cornerRadius: PDTokens.Radius.md))
+
+            Text("Click Start Scan when you're ready.")
+                .font(PDTokens.Typography.body)
+                .foregroundColor(PDTokens.Colors.textTertiary)
+        }
     }
 
     // MARK: - Progress Stepper Section
@@ -264,11 +332,48 @@ struct ScanProgressView: View {
         .frame(maxWidth: 400)
     }
 
+    // MARK: - Progress Details Section
+
+    @ViewBuilder
+    private var progressDetailsSection: some View {
+        if let progress = scanViewModel.progress {
+            VStack(spacing: PDTokens.Spacing.sm) {
+                // Overall progress bar
+                ProgressView(value: progress.progress)
+                    .progressViewStyle(.linear)
+                    .tint(PDTokens.Colors.accent)
+                    .frame(maxWidth: 400)
+
+                // Progress stats
+                HStack {
+                    Text("\(progress.processedPhotos) of \(progress.totalPhotos) photos")
+                        .font(PDTokens.Typography.meta)
+                        .foregroundColor(PDTokens.Colors.textSecondary)
+
+                    Spacer()
+
+                    Text("\(Int(progress.progress * 100))%")
+                        .font(PDTokens.Typography.metaMedium)
+                        .foregroundColor(PDTokens.Colors.accent)
+                        .monospacedDigit()
+                }
+                .frame(maxWidth: 400)
+
+                // Estimated time remaining
+                if let eta = scanViewModel.estimatedTimeRemaining {
+                    Text("Estimated time remaining: \(eta)")
+                        .font(PDTokens.Typography.meta)
+                        .foregroundColor(PDTokens.Colors.textTertiary)
+                }
+            }
+        }
+    }
+
     // MARK: - Helper Text Section
 
     @ViewBuilder
     private var helperTextSection: some View {
-        Text("This may take a few minutes.")
+        Text("You can cancel at any time without losing your photos.")
             .font(PDTokens.Typography.body)
             .foregroundColor(PDTokens.Colors.textTertiary)
     }
@@ -277,15 +382,26 @@ struct ScanProgressView: View {
 
     @ViewBuilder
     private func footerSection(appState: AppState) -> some View {
-        HStack {
-            Spacer()
-
-            Button("Cancel") {
-                cancelScan(appState: appState)
+        HStack(spacing: PDTokens.Spacing.md) {
+            // Back/Cancel button
+            Button(hasStarted ? "Cancel" : "Back") {
+                if hasStarted {
+                    cancelScan(appState: appState)
+                } else {
+                    appState.journey.transition(to: .welcome)
+                }
             }
-            .pdTertiary()
+            .pdSecondary()
 
-            Spacer()
+            if !hasStarted {
+                // Start Scan button
+                Button("Start Scan") {
+                    Task {
+                        await startScan(appState: appState)
+                    }
+                }
+                .pdPrimary()
+            }
         }
     }
 
@@ -340,8 +456,10 @@ struct ScanProgressView: View {
 
     // MARK: - Actions
 
-    /// Performs the scan and handles completion.
-    private func performScan(appState: AppState) async {
+    /// Starts the scan explicitly when user clicks Start Scan.
+    private func startScan(appState: AppState) async {
+        hasStarted = true
+
         // Configure scan mode based on journey selections
         let journey = appState.journey
         if journey.scanTypes.contains(.similar) {
@@ -377,6 +495,14 @@ struct ResultsSummaryView: View {
 
     @Environment(AppState.self) private var appState: AppState?
 
+    // MARK: - State
+
+    /// View model for loading duplicate groups from database
+    @State private var viewModel = DuplicatesViewModel()
+
+    /// Whether groups have been loaded
+    @State private var groupsLoaded = false
+
     // MARK: - Body
 
     var body: some View {
@@ -397,7 +523,7 @@ struct ResultsSummaryView: View {
                     .frame(height: PDTokens.Spacing.xl)
 
                 // Stat cards
-                statCardsSection(appState: appState)
+                statCardsSection(appState: appState, groups: viewModel.groups)
 
                 Spacer()
             }
@@ -405,6 +531,12 @@ struct ResultsSummaryView: View {
             .frame(minWidth: 1200, minHeight: 700)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(PDTokens.Colors.background)
+            .task {
+                if !groupsLoaded {
+                    await viewModel.loadGroups()
+                    groupsLoaded = true
+                }
+            }
         } else {
             emptyStateView
         }
@@ -437,15 +569,20 @@ struct ResultsSummaryView: View {
     // MARK: - Stat Cards Section
 
     @ViewBuilder
-    private func statCardsSection(appState: AppState) -> some View {
-        let scanState = appState.scanState
-        let duplicatesState = appState.duplicatesState
+    private func statCardsSection(appState: AppState, groups: [GroupInfo]) -> some View {
+        // Count groups by mode
+        let easyGroups = groups.filter { $0.group.mode == .exact }
+        let similarGroups = groups.filter { $0.group.mode == .full }
+
+        // Easy: count photos that can be deleted (total - 1 per group)
+        let easyPhotoCount = easyGroups.reduce(0) { $0 + max(0, $1.photos.count - 1) }
+        let similarGroupCount = similarGroups.count
 
         HStack(spacing: PDTokens.Spacing.lg) {
             // Easy duplicates card
             StatCard(
                 title: "Easy duplicates",
-                value: formatCount(easyDuplicatesCount(scanState: scanState, duplicatesState: duplicatesState)),
+                value: formatCount(easyPhotoCount),
                 subtext: "Exact matches",
                 icon: "doc.on.doc",
                 ctaPrimary: {
@@ -458,7 +595,7 @@ struct ResultsSummaryView: View {
             // Similar photos card
             StatCard(
                 title: "Similar photos",
-                value: formatGroupCount(similarGroupsCount(scanState: scanState, duplicatesState: duplicatesState)),
+                value: formatGroupCount(similarGroupCount),
                 subtext: "Visual matches",
                 icon: "photo.stack",
                 ctaPrimary: {
@@ -484,36 +621,6 @@ struct ResultsSummaryView: View {
     }
 
     // MARK: - Helper Methods
-
-    /// Returns the count of easy duplicates (exact matches).
-    private func easyDuplicatesCount(scanState: ScanState, duplicatesState: DuplicatesState) -> Int {
-        // First try to get from duplicates state (loaded groups)
-        if !duplicatesState.easyGroups.isEmpty {
-            return duplicatesState.easyGroups.reduce(0) { $0 + $1.photos.count - 1 }
-        }
-
-        // Fall back to scan result
-        if let result = scanState.lastResult, result.mode == .exact {
-            return result.duplicatePhotoCount
-        }
-
-        return scanState.easyCount
-    }
-
-    /// Returns the count of similar photo groups.
-    private func similarGroupsCount(scanState: ScanState, duplicatesState: DuplicatesState) -> Int {
-        // First try to get from duplicates state (loaded groups)
-        if !duplicatesState.similarGroups.isEmpty {
-            return duplicatesState.similarGroups.count
-        }
-
-        // Fall back to scan result
-        if let result = scanState.lastResult, result.mode == .full {
-            return result.duplicateGroupCount
-        }
-
-        return scanState.similarCount
-    }
 
     /// Formats a count as a string (e.g., "245 photos").
     private func formatCount(_ count: Int) -> String {
@@ -962,9 +1069,7 @@ struct DuplicateBrowserView: View {
             rightImage: rightPhoto.flatMap { viewModel.thumbnail(for: $0.id) },
             recommendation: recommendationSide,
             metaLeft: leftMetadata,
-            metaRight: rightMetadata,
-            onSelectLeft: { keepLeft() },
-            onSelectRight: { keepRight() }
+            metaRight: rightMetadata
         )
         .frame(maxHeight: 500)
     }
@@ -994,7 +1099,7 @@ struct DuplicateBrowserView: View {
                 .padding(.horizontal, PDTokens.Spacing.lg)
                 .padding(.vertical, PDTokens.Spacing.sm)
             }
-            .buttonStyle(BrowserPrimaryButtonStyle())
+            .pdPrimary()
 
             // Keep Right button
             Button {
@@ -1014,7 +1119,7 @@ struct DuplicateBrowserView: View {
                 .padding(.horizontal, PDTokens.Spacing.lg)
                 .padding(.vertical, PDTokens.Spacing.sm)
             }
-            .buttonStyle(BrowserSecondaryButtonStyle())
+            .pdSecondary()
 
             // Skip button
             Button {
@@ -1034,9 +1139,21 @@ struct DuplicateBrowserView: View {
                 .padding(.horizontal, PDTokens.Spacing.lg)
                 .padding(.vertical, PDTokens.Spacing.sm)
             }
-            .buttonStyle(BrowserTertiaryButtonStyle())
+            .pdTertiary()
 
             Spacer()
+
+            // Deduplicate button - opens Trust Dashboard
+            Button {
+                appState?.journey.transition(to: .trustDashboard)
+            } label: {
+                Text("Deduplicate \(viewModel.reviewedCount) (\(viewModel.formattedDeletionSize))")
+                    .font(PDTokens.Typography.bodyMedium)
+                    .padding(.horizontal, PDTokens.Spacing.lg)
+                    .padding(.vertical, PDTokens.Spacing.sm)
+            }
+            .pdPrimary()
+            .disabled(viewModel.reviewedCount == 0)
         }
         .padding(PDTokens.Spacing.md)
         .background(PDTokens.Colors.surface)
@@ -1213,50 +1330,6 @@ private struct BrowserGroupRow: View {
     }
 }
 
-// MARK: - Browser Button Styles
-
-/// Primary button style for browser (accent color)
-private struct BrowserPrimaryButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(PDTokens.Colors.accent)
-            .foregroundColor(.white)
-            .clipShape(RoundedRectangle(cornerRadius: PDTokens.Radius.sm))
-            .opacity(configuration.isPressed ? 0.85 : 1.0)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
-            .animation(.easeInOut(duration: 0.1), value: configuration.isPressed)
-    }
-}
-
-/// Secondary button style for browser (surface with border)
-private struct BrowserSecondaryButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(PDTokens.Colors.surface)
-            .foregroundColor(PDTokens.Colors.textPrimary)
-            .clipShape(RoundedRectangle(cornerRadius: PDTokens.Radius.sm))
-            .overlay(
-                RoundedRectangle(cornerRadius: PDTokens.Radius.sm)
-                    .stroke(PDTokens.Colors.divider, lineWidth: 1)
-            )
-            .opacity(configuration.isPressed ? 0.85 : 1.0)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
-            .animation(.easeInOut(duration: 0.1), value: configuration.isPressed)
-    }
-}
-
-/// Tertiary button style for browser (subtle background)
-private struct BrowserTertiaryButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(PDTokens.Colors.surfaceAlt)
-            .foregroundColor(PDTokens.Colors.textSecondary)
-            .clipShape(RoundedRectangle(cornerRadius: PDTokens.Radius.sm))
-            .opacity(configuration.isPressed ? 0.7 : 1.0)
-            .animation(.easeInOut(duration: 0.1), value: configuration.isPressed)
-    }
-}
-
 // Note: TrustDashboardView has been moved to TrustDashboardView.swift
 // Note: PostRunSummaryView has been moved to PostRunSummaryView.swift
 
@@ -1400,7 +1473,7 @@ struct TrustOfferView: View {
                     .padding(.horizontal, PDTokens.Spacing.lg)
                     .padding(.vertical, PDTokens.Spacing.sm)
             }
-            .buttonStyle(TrustOfferSecondaryButtonStyle())
+            .pdSecondary()
 
             // Enable Trust Mode button (primary)
             Button {
@@ -1413,38 +1486,8 @@ struct TrustOfferView: View {
                     .padding(.horizontal, PDTokens.Spacing.lg)
                     .padding(.vertical, PDTokens.Spacing.sm)
             }
-            .buttonStyle(TrustOfferPrimaryButtonStyle())
+            .pdPrimary()
         }
-    }
-}
-
-// MARK: - Trust Offer Button Styles
-
-/// Primary button style for Trust Offer (accent color)
-private struct TrustOfferPrimaryButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(PDTokens.Colors.accent)
-            .clipShape(RoundedRectangle(cornerRadius: PDTokens.Radius.sm))
-            .opacity(configuration.isPressed ? 0.85 : 1.0)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
-            .animation(.easeInOut(duration: 0.1), value: configuration.isPressed)
-    }
-}
-
-/// Secondary button style for Trust Offer (surface with border)
-private struct TrustOfferSecondaryButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(PDTokens.Colors.surface)
-            .clipShape(RoundedRectangle(cornerRadius: PDTokens.Radius.sm))
-            .overlay(
-                RoundedRectangle(cornerRadius: PDTokens.Radius.sm)
-                    .stroke(PDTokens.Colors.divider, lineWidth: 1)
-            )
-            .opacity(configuration.isPressed ? 0.85 : 1.0)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
-            .animation(.easeInOut(duration: 0.1), value: configuration.isPressed)
     }
 }
 

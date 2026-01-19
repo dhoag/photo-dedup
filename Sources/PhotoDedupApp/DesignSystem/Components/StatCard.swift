@@ -136,7 +136,7 @@ struct StatCard: View {
                         .font(DesignTokens.Typography.bodyMedium)
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(PrimaryButtonStyle())
+                .pdPrimary()
             }
 
             // Secondary CTA
@@ -146,48 +146,10 @@ struct StatCard: View {
                         .font(DesignTokens.Typography.bodyMedium)
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(SecondaryButtonStyle())
+                .pdSecondary()
             }
         }
         .padding(.top, DesignTokens.Spacing.xs)
-    }
-}
-
-// MARK: - Button Styles
-
-/// Primary button style for StatCard CTAs.
-private struct PrimaryButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .padding(.horizontal, DesignTokens.Spacing.md)
-            .padding(.vertical, DesignTokens.Spacing.sm)
-            .background(
-                configuration.isPressed
-                    ? DesignTokens.Colors.accentHover
-                    : DesignTokens.Colors.accent
-            )
-            .foregroundStyle(.white)
-            .clipShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.sm))
-            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
-            .animation(.easeInOut(duration: 0.1), value: configuration.isPressed)
-    }
-}
-
-/// Secondary button style for StatCard CTAs.
-private struct SecondaryButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .padding(.horizontal, DesignTokens.Spacing.md)
-            .padding(.vertical, DesignTokens.Spacing.sm)
-            .background(DesignTokens.Colors.surfaceAlt)
-            .foregroundStyle(DesignTokens.Colors.textPrimary)
-            .clipShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.sm))
-            .overlay(
-                RoundedRectangle(cornerRadius: DesignTokens.Radius.sm)
-                    .stroke(DesignTokens.Colors.divider, lineWidth: 1)
-            )
-            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
-            .animation(.easeInOut(duration: 0.1), value: configuration.isPressed)
     }
 }
 

@@ -46,9 +46,19 @@ struct RootView: View {
         .environment(appState)
         .focusedSceneValue(\.appState, appState)
         .preferredColorScheme(.dark)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                JourneyNavigator()
+                    .environment(appState)
+            }
+        }
         .sheet(isPresented: showTrustOfferSheet) {
             TrustOfferView()
                 .environment(appState)
+        }
+        .task {
+            // Check for existing database data on launch to enable navigation
+            await appState.checkForExistingData()
         }
     }
 }

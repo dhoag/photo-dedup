@@ -15,6 +15,9 @@ final class ScanState {
     /// Whether a scan is currently in progress
     var isScanning: Bool = false
 
+    /// Whether to auto-start the scan when ScanProgressView appears
+    var shouldAutoStartScan: Bool = false
+
     /// Current scan progress
     var progress: ScanProgress?
 
@@ -81,6 +84,7 @@ final class ScanState {
     /// Resets scan state for a new scan
     func reset() {
         isScanning = false
+        shouldAutoStartScan = false
         progress = nil
         error = nil
         // Note: lastResult is preserved intentionally
@@ -89,6 +93,7 @@ final class ScanState {
     /// Clears all scan state including results
     func clearAll() {
         isScanning = false
+        shouldAutoStartScan = false
         progress = nil
         lastResult = nil
         error = nil
@@ -249,6 +254,11 @@ final class AppState {
     /// Duplicates browsing state
     let duplicatesState: DuplicatesState
 
+    // MARK: - Session Statistics
+
+    /// Number of photos deleted in the current session
+    private(set) var sessionDeletionCount: Int = 0
+
     // MARK: - Initialization
 
     init(
@@ -342,11 +352,86 @@ final class AppState {
         journey.transition(to: .postRunSummary)
     }
 
+    /// Records that photos were deleted in the current session.
+    /// - Parameter count: Number of photos deleted
+    func recordDeletions(count: Int) {
+        sessionDeletionCount += count
+    }
+
+    /// Resets the session deletion count (call when starting a new session).
+    func resetSessionDeletions() {
+        sessionDeletionCount = 0
+    }
+
     /// Returns to the welcome screen to start fresh.
     func returnToWelcome() {
         duplicatesState.clear()
         scanState.clearAll()
         journey.transition(to: .welcome)
+    }
+
+    // MARK: - Startup
+
+    /// Checks the database for existing scan results and updates the journey state.
+    /// Call this on app launch to enable navigation for users with prior data.
+    func checkForExistingData() async {
+        // Skip if we already know there are prior results
+        guard !journey.hasPriorScanResults else { return }
+
+        do {
+            let database = DatabaseManager.shared
+            if !database.isOpen {
+                try database.open()
+            }
+
+            let groups = try database.fetchAllDuplicateGroups()
+            if !groups.isEmpty {
+                journey.markPriorScanResultsExist()
+            }
+        } catch {
+            // Silently ignore - user can still use the app, just without prior data navigation
+        }
+    }
+
+    // MARK: - Navigation Actions
+
+    /// Navigates to a new stage with appropriate state management.
+    /// - Parameter stage: The target journey stage
+    func navigateTo(_ stage: JourneyStage) {
+        guard journey.canTransition(to: stage) else { return }
+
+        switch stage {
+        case .welcome:
+            returnToWelcome()
+
+        case .scanning:
+            // Clear previous results but preserve settings
+            duplicatesState.clear()
+            scanState.reset()
+            startScan()
+
+        case .resultsSummary:
+            journey.transition(to: .resultsSummary)
+
+        case .reviewing:
+            if journey.currentCategory == nil {
+                journey.currentCategory = .easy
+            }
+            journey.transition(to: .reviewing)
+
+        case .trustOffer:
+            // trustOffer is shown as a modal, not navigable directly
+            break
+
+        case .trustDashboard:
+            if journey.trustModeEnabled {
+                journey.transition(to: .trustDashboard)
+            }
+
+        case .postRunSummary:
+            // Skip ahead to apply all pending decisions
+            journey.transition(to: .postRunSummary)
+        }
     }
 }
 

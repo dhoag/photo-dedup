@@ -744,6 +744,15 @@ extension DatabaseManager {
             )
         }
     }
+
+    /// Returns the total count of photos deleted (all-time).
+    /// - Returns: Total number of deletion log entries
+    public func fetchTotalDeletionCount() throws -> Int {
+        let db = try writer()
+        return try db.read { db in
+            try DeletionLogEntry.fetchCount(db)
+        }
+    }
 }
 
 // MARK: - Database Statistics

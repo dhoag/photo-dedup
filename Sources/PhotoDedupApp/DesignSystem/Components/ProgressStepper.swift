@@ -75,16 +75,36 @@ struct ProgressStepper: View {
             .frame(width: 24)
 
             // Step label and progress
-            VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs / 2) {
+            VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
                 Text(label)
                     .font(DesignTokens.Typography.bodyMedium)
                     .foregroundStyle(textColor(for: state))
 
-                // Show progress percentage if active
+                // Show progress bar and percentage if active
                 if state == .active, let progress = progress {
+                    // Visual progress bar
+                    GeometryReader { geometry in
+                        ZStack(alignment: .leading) {
+                            // Background track
+                            RoundedRectangle(cornerRadius: 3)
+                                .fill(DesignTokens.Colors.divider)
+                                .frame(height: 6)
+
+                            // Filled progress
+                            RoundedRectangle(cornerRadius: 3)
+                                .fill(DesignTokens.Colors.accent)
+                                .frame(width: geometry.size.width * progress, height: 6)
+                                .animation(.easeInOut(duration: 0.3), value: progress)
+                        }
+                    }
+                    .frame(height: 6)
+                    .frame(maxWidth: 200)
+
+                    // Percentage text
                     Text("\(Int(progress * 100))% complete")
                         .font(DesignTokens.Typography.meta)
                         .foregroundStyle(DesignTokens.Colors.textTertiary)
+                        .monospacedDigit()
                 }
             }
             .padding(.bottom, isLast ? 0 : DesignTokens.Spacing.md)
