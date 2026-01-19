@@ -500,6 +500,60 @@ extension DatabaseManager {
             }
         }
     }
+
+    /// Deletes group members by their photo IDs.
+    /// - Parameter photoIds: The photo IDs to remove from groups.
+    public func deleteGroupMembers(photoIds: [String]) throws {
+        guard !photoIds.isEmpty else { return }
+        let db = try writer()
+        try db.write { db in
+            try GroupMember
+                .filter(photoIds.contains(GroupMember.Columns.photoId))
+                .deleteAll(db)
+        }
+    }
+
+    /// Deletes groups that have fewer than 2 members (no longer valid duplicate groups).
+    /// Also cleans up orphaned groups that have no members at all.
+    /// - Returns: The number of groups deleted.
+    @discardableResult
+    public func cleanupSingleMemberGroups() throws -> Int {
+        let db = try writer()
+        return try db.write { db in
+            // Find groups with exactly 1 member
+            let groupsWithOneOrFewerMembers = try Int64.fetchAll(db, sql: """
+                SELECT groupId FROM group_members
+                GROUP BY groupId
+                HAVING COUNT(*) < 2
+            """)
+
+            // Find orphaned groups (exist in duplicate_groups but have no members)
+            let orphanedGroups = try Int64.fetchAll(db, sql: """
+                SELECT dg.groupId FROM duplicate_groups dg
+                LEFT JOIN group_members gm ON dg.groupId = gm.groupId
+                WHERE gm.groupId IS NULL
+            """)
+
+            // Combine both sets
+            let allGroupsToDelete = Set(groupsWithOneOrFewerMembers + orphanedGroups)
+
+            guard !allGroupsToDelete.isEmpty else { return 0 }
+
+            let groupsArray = Array(allGroupsToDelete)
+
+            // Delete the members of these groups (if any)
+            try GroupMember
+                .filter(groupsArray.contains(GroupMember.Columns.groupId))
+                .deleteAll(db)
+
+            // Delete the groups themselves
+            try DuplicateGroup
+                .filter(groupsArray.contains(DuplicateGroup.Columns.groupId))
+                .deleteAll(db)
+
+            return allGroupsToDelete.count
+        }
+    }
 }
 
 // MARK: - DeletionLogEntry CRUD Operations

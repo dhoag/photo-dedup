@@ -21,6 +21,7 @@ swift build
 # You need a full bundle build in order to access the photo library
 rm -rf ~/Library/Developer/Xcode/DerivedData/*PhotoDedup*
 rm -rf .xcode-build
+rm -rf .build
 xcodebuild -project PhotoDedupApp.xcodeproj -scheme PhotoDedupApp -configuration Debug -derivedDataPath .xcode-build build
 open .xcode-build/Build/Products/Debug/PhotoDedupApp.app
 
