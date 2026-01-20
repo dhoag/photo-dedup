@@ -150,6 +150,10 @@ public final class DuplicateFinder: @unchecked Sendable {
     /// Reduced to 50 for more frequent checkpointing.
     public static let checkpointInterval = 50
 
+    /// Estimated photo loading rate (photos per second) for progress estimation.
+    /// Based on observed performance on typical hardware.
+    public static let estimatedLoadingRate: Double = 725.0
+
     /// Current checkpoint data for resume capability.
     private var currentCheckpoint: ScanCheckpoint?
 
@@ -422,7 +426,37 @@ public final class DuplicateFinder: @unchecked Sendable {
 
         // Only load PHAssets for photos that need processing
         let modifiedIds = Set(modifiedAssets.map { $0.localIdentifier })
-        let idsToFetch = newPhotoIds.union(modifiedIds)
+        var idsToFetch = newPhotoIds.union(modifiedIds)
+
+        // RESUME FIX: Handle checkpoint resume carefully
+        // Only skip photos that are BOTH in the checkpoint AND already in the database.
+        // If checkpoint photos aren't in the database (e.g., fresh scan interrupted before save),
+        // we need to fetch them to create Photo objects.
+        if let checkpoint = checkpoint {
+            let checkpointProcessed = checkpoint.processedPhotoIds
+
+            // Find checkpoint photos that ARE in the database (can be skipped for hashing)
+            let checkpointPhotosInDb = checkpointProcessed.intersection(existingPhotoIds)
+
+            // Find checkpoint photos NOT in the database (need to be fetched)
+            let checkpointPhotosMissingFromDb = checkpointProcessed.subtracting(existingPhotoIds)
+
+            if !checkpointPhotosMissingFromDb.isEmpty {
+                // These photos were processed but not saved - need to fetch them
+                logger.info("Resume: \(checkpointPhotosMissingFromDb.count) checkpoint photos not in database, will fetch")
+                idsToFetch = idsToFetch.union(checkpointPhotosMissingFromDb)
+            }
+
+            // Only skip photos that are in both checkpoint AND database
+            if !checkpointPhotosInDb.isEmpty {
+                let beforeCount = idsToFetch.count
+                idsToFetch = idsToFetch.subtracting(checkpointPhotosInDb)
+                let skipped = beforeCount - idsToFetch.count
+                if skipped > 0 {
+                    logger.info("Resume: skipping \(skipped) already-processed photos (in checkpoint and database)")
+                }
+            }
+        }
 
         if idsToFetch.isEmpty {
             logger.info("No new or modified photos - using fully cached data")
@@ -505,9 +539,43 @@ public final class DuplicateFinder: @unchecked Sendable {
 
             logger.info("Generating embeddings for visual similarity detection")
 
+            // EMBEDDING GAP FIX: Find ALL photos needing embeddings, not just assetsToProcess
+            var photosNeedingEmbeddingAssets: [PHAsset] = []
+            var expandedAssetDict = assetDict  // Copy to expand
+
+            // First, add new/modified photos that need embedding (excluding exact duplicates)
+            for asset in assetsToProcess {
+                let id = asset.localIdentifier
+                if !photosInExactGroups.contains(id) {
+                    photosNeedingEmbeddingAssets.append(asset)
+                }
+            }
+
+            // Second, find existing photos (from database) without embeddings
+            let existingPhotosNeedingEmbedding = existingPhotos.filter { photo in
+                !photosInExactGroups.contains(photo.id) &&
+                photo.embedding == nil
+            }
+
+            if !existingPhotosNeedingEmbedding.isEmpty {
+                logger.info("Found \(existingPhotosNeedingEmbedding.count) existing photos without embeddings (from prior exact-mode scans)")
+
+                // Fetch PHAssets for these photos
+                let existingIds = existingPhotosNeedingEmbedding.map { $0.id }
+                let existingAssets = try await photoLibrary.fetchPhotos(byIds: existingIds)
+
+                // Add to asset dict and list
+                for asset in existingAssets {
+                    expandedAssetDict[asset.localIdentifier] = asset
+                    photosNeedingEmbeddingAssets.append(asset)
+                }
+
+                logger.info("Total photos needing embedding: \(photosNeedingEmbeddingAssets.count)")
+            }
+
             let (embeddings, embeddedPhotosDict) = try await generateEmbeddingsWithCheckpoint(
-                assetsToProcess: assetsToProcess,
-                assetDict: assetDict,
+                assetsToProcess: photosNeedingEmbeddingAssets,
+                assetDict: expandedAssetDict,
                 photosDict: photosDict,
                 excludePhotoIds: photosInExactGroups,
                 checkpoint: checkpoint,
@@ -706,8 +774,8 @@ public final class DuplicateFinder: @unchecked Sendable {
         initialProgress: ScanProgress,
         progressHandler: @escaping (ScanProgress) -> Void
     ) async throws -> ([String: String], [String: Photo], ScanProgress, [String: String]) {
-        // Initialize with checkpoint data if available
-        var hashes = checkpoint?.computedHashes ?? [:]
+        // Initialize state
+        var hashes: [String: String] = [:]
         var photosDict: [String: Photo] = [:]
         var progress = initialProgress
         var failedPhotos: [String: String] = [:]
@@ -720,13 +788,22 @@ public final class DuplicateFinder: @unchecked Sendable {
             }
             photosDict[photo.id] = photo
         }
-        logger.info("Loaded \(cachedHashCount) cached photos from database")
+
+        // Merge checkpoint hashes (may have hashes for photos not yet in DB)
+        if let checkpointHashes = checkpoint?.computedHashes {
+            for (photoId, hash) in checkpointHashes {
+                if hashes[photoId] == nil {
+                    hashes[photoId] = hash
+                }
+            }
+            logger.info("Merged \(checkpointHashes.count) hashes from checkpoint")
+        }
+
+        logger.info("Loaded \(cachedHashCount) cached photos from database, total hashes: \(hashes.count)")
 
         // Process new/modified assets
-        let newHashCount = assetsToProcess.count
-
         if !assetsToProcess.isEmpty {
-            // Create Photo models for assets to process
+            // Create Photo models for ALL assets to process (needed for photosDict)
             let metadataStartTime = Date()
             for asset in assetsToProcess {
                 let photo = photoLibrary.createPhotoModel(from: asset)
@@ -735,57 +812,78 @@ public final class DuplicateFinder: @unchecked Sendable {
             let metadataDuration = Date().timeIntervalSince(metadataStartTime)
             logger.info("Created metadata for \(assetsToProcess.count) photos in \(String(format: "%.2f", metadataDuration))s")
 
+            // Filter out assets that already have hashes (from checkpoint or database)
+            // Only compute hashes for assets that don't have them yet
+            let assetsNeedingHashes = assetsToProcess.filter { asset in
+                hashes[asset.localIdentifier] == nil
+            }
+
+            let skippedFromCheckpoint = assetsToProcess.count - assetsNeedingHashes.count
+            if skippedFromCheckpoint > 0 {
+                logger.info("Resume: \(skippedFromCheckpoint) photos already have hashes from checkpoint, skipping re-hash")
+            }
+
+            let newHashCount = assetsNeedingHashes.count
+
             // Track progress state for checkpoint creation
             let progressState = HashProgressState(
                 startTime: initialProgress.startedAt,
                 totalPhotos: totalPhotoCount,
-                previouslyProcessedCount: cachedHashCount,
+                previouslyProcessedCount: cachedHashCount + skippedFromCheckpoint,
                 previousHashes: hashes,
-                assetsToProcess: assetsToProcess,
+                assetsToProcess: assetsNeedingHashes,
                 mode: mode
             )
 
-            // Compute hashes with progress tracking
-            let hashResult = try await hashEngine.computeHashes(
-                for: assetsToProcess,
-                using: photoLibrary
-            ) { [weak self] completed, total in
-                guard let self = self else { return }
+            // Only compute hashes if there are assets that need them
+            if !assetsNeedingHashes.isEmpty {
+                // Compute hashes with progress tracking
+                let hashResult = try await hashEngine.computeHashes(
+                    for: assetsNeedingHashes,
+                    using: photoLibrary
+                ) { [weak self] completed, total in
+                    guard let self = self else { return }
 
-                // Update progress (include cached photos in count)
-                let totalProcessed = cachedHashCount + completed
-                var currentProgress = ScanProgress(
-                    totalPhotos: totalPhotoCount,
-                    processedPhotos: totalProcessed,
-                    phase: .hashing,
-                    startedAt: progressState.startTime,
-                    estimatedCompletion: self.estimateCompletion(
-                        startTime: progressState.startTime,
-                        processed: completed,
-                        total: total
-                    ),
-                    cachedHashCount: cachedHashCount,
-                    newHashCount: newHashCount
-                )
+                    // Update progress (include cached and checkpoint-skipped photos in count)
+                    let totalProcessed = cachedHashCount + skippedFromCheckpoint + completed
+                    var currentProgress = ScanProgress(
+                        totalPhotos: totalPhotoCount,
+                        processedPhotos: totalProcessed,
+                        phase: .hashing,
+                        startedAt: progressState.startTime,
+                        estimatedCompletion: self.estimateCompletion(
+                            startTime: progressState.startTime,
+                            processed: completed,
+                            total: total
+                        ),
+                        cachedHashCount: cachedHashCount + skippedFromCheckpoint,
+                        newHashCount: newHashCount
+                    )
 
-                // Create checkpoint periodically
-                if completed > 0 && completed % Self.checkpointInterval == 0 {
-                    let checkpointData = progressState.createCheckpoint(completedCount: completed)
-                    currentProgress.lastCheckpoint = checkpointData.toJSON()
+                    // Create and PERSIST checkpoint periodically
+                    if completed > 0 && completed % Self.checkpointInterval == 0 {
+                        let checkpointData = progressState.createCheckpoint(completedCount: completed)
+                        currentProgress.lastCheckpoint = checkpointData.toJSON()
+
+                        // Persist to database
+                        try? self.database.saveCheckpoint(checkpointData)
+                    }
+
+                    progressHandler(currentProgress)
                 }
 
-                progressHandler(currentProgress)
+                // Track failed photos
+                failedPhotos.merge(hashResult.failures) { _, new in new }
+
+                // Merge new hashes
+                hashes.merge(hashResult.hashes) { _, new in new }
+            } else {
+                logger.info("All fetched photos have hashes from checkpoint - no hashing needed")
             }
-
-            // Track failed photos
-            failedPhotos.merge(hashResult.failures) { _, new in new }
-
-            // Merge new hashes
-            hashes.merge(hashResult.hashes) { _, new in new }
 
             // Update final progress
             progress.processedPhotos = totalPhotoCount
-            progress.cachedHashCount = cachedHashCount
+            progress.cachedHashCount = cachedHashCount + skippedFromCheckpoint
             progress.newHashCount = newHashCount
         } else {
             logger.info("All photos have cached hashes - no hashing needed")
@@ -837,16 +935,23 @@ public final class DuplicateFinder: @unchecked Sendable {
             }
         }
 
-        // Get embedded IDs from checkpoint
+        // Get embedded IDs from checkpoint (used for progress tracking, but NOT for skipping)
+        // Note: checkpoint.embeddedPhotoIds tracks photos that were embedded in the interrupted
+        // session, but those embeddings were never saved to the database (only saved on completion).
+        // We cannot use checkpointEmbeddedIds to skip photos - we must re-compute any embeddings
+        // that aren't actually in the database.
         let checkpointEmbeddedIds = checkpoint?.embeddedPhotoIds ?? Set<String>()
+        if !checkpointEmbeddedIds.isEmpty {
+            logger.info("Resume: checkpoint had \(checkpointEmbeddedIds.count) embedded photos, but embeddings weren't persisted - will re-compute")
+        }
 
         // Determine which of the assets to process need embedding
-        // Exclude: photos in exact groups, photos with existing embeddings, photos already embedded in this session
+        // Exclude: photos in exact groups, photos with existing embeddings in DB
+        // Note: We do NOT skip based on checkpointEmbeddedIds because those embeddings were lost
         let photosNeedingEmbedding = assetsToProcess.filter { asset in
             let id = asset.localIdentifier
             return !excludePhotoIds.contains(id) &&
-                   existingEmbeddings[id] == nil &&
-                   !checkpointEmbeddedIds.contains(id)
+                   existingEmbeddings[id] == nil
         }
 
         // Add existing embeddings to result (for all photos, not just assetsToProcess)
@@ -903,10 +1008,13 @@ public final class DuplicateFinder: @unchecked Sendable {
                     newEmbeddingCount: totalToEmbed
                 )
 
-                // Create checkpoint periodically
+                // Create and PERSIST checkpoint periodically
                 if completed > 0 && completed % Self.checkpointInterval == 0 {
                     let checkpointData = embeddingState.createCheckpoint(completedCount: completed)
                     currentProgress.lastCheckpoint = checkpointData.toJSON()
+
+                    // Persist to database
+                    try? self.database.saveCheckpoint(checkpointData)
                 }
 
                 progressHandler(currentProgress)

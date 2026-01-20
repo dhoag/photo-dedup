@@ -123,6 +123,44 @@ final class DuplicatesViewModel {
     /// Whether trust mode is enabled (auto-confirm keeper suggestions).
     var trustModeEnabled: Bool = false
 
+    // MARK: - Undo Support
+
+    /// Information about a pending cleanup operation (deletion is delayed for undo).
+    struct PendingCleanupInfo {
+        let groupId: Int64
+        let photosToDelete: [PhotoInfo]
+        let deletionSize: Int64
+        let groupInfo: GroupInfo  // Snapshot of the group before removal from UI
+    }
+
+    /// Information about a pending batch cleanup operation (multiple groups).
+    struct PendingBatchCleanupInfo {
+        let groupIds: [Int64]
+        let photosToDelete: [PhotoInfo]
+        let deletionSize: Int64
+        let groupInfos: [GroupInfo]  // Snapshots of groups before removal from UI
+    }
+
+    /// Pending cleanup that hasn't been committed yet (allows undo).
+    private var pendingCleanup: PendingCleanupInfo?
+
+    /// Pending batch cleanup for multiple groups (allows undo).
+    private var pendingBatchCleanup: PendingBatchCleanupInfo?
+
+    /// Task for the delayed deletion commit.
+    @ObservationIgnored
+    private var pendingDeletionTask: Task<Void, Never>?
+
+    /// Toast manager for showing cleanup notifications.
+    let toastManager = ToastManager()
+
+    /// Result of a cleanup operation.
+    struct CleanupResult {
+        let photosDeleted: Int
+        let sizeFreed: Int64
+        let wasLastGroup: Bool
+    }
+
     /// Whether a deletion is in progress.
     private(set) var isDeletingInProgress: Bool = false
 
@@ -742,6 +780,184 @@ final class DuplicatesViewModel {
         isDeletingInProgress = false
     }
 
+    /// Cleans the current group by storing pending cleanup info, removing from UI,
+    /// and scheduling delayed deletion with undo support.
+    /// - Returns: CleanupResult indicating what was cleaned and if it was the last group.
+    func cleanCurrentGroup() -> CleanupResult {
+        guard let groupId = selectedGroupId,
+              let groupIndex = groups.firstIndex(where: { $0.id == groupId }) else {
+            return CleanupResult(photosDeleted: 0, sizeFreed: 0, wasLastGroup: true)
+        }
+
+        let group = groups[groupIndex]
+        let wasLastGroup = groups.count == 1
+        let photosToDelete = group.photosToDelete
+        let deletionSize = group.totalDeletionSize
+
+        // If nothing to delete, just remove the group and advance
+        if photosToDelete.isEmpty {
+            removeGroupAndAdvance(groupIndex: groupIndex, groupId: groupId)
+            return CleanupResult(photosDeleted: 0, sizeFreed: 0, wasLastGroup: wasLastGroup)
+        }
+
+        // Cancel any existing pending deletion
+        pendingDeletionTask?.cancel()
+
+        // Store pending cleanup info (don't delete yet)
+        pendingCleanup = PendingCleanupInfo(
+            groupId: groupId,
+            photosToDelete: photosToDelete,
+            deletionSize: deletionSize,
+            groupInfo: group
+        )
+
+        // Remove group from UI and advance to next
+        removeGroupAndAdvance(groupIndex: groupIndex, groupId: groupId)
+
+        // Show toast with undo action
+        let photoCount = photosToDelete.count
+        let sizeString = ByteCountFormatter.string(fromByteCount: deletionSize, countStyle: .file)
+        toastManager.show(
+            message: "Deleting \(photoCount) photo\(photoCount == 1 ? "" : "s") (\(sizeString))",
+            undoAction: { [weak self] in
+                self?.undoPendingCleanup()
+            }
+        )
+
+        // Schedule delayed commit
+        pendingDeletionTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+
+            // Check if task was cancelled (user pressed undo)
+            guard !Task.isCancelled else { return }
+
+            await self?.commitPendingCleanup()
+        }
+
+        return CleanupResult(
+            photosDeleted: photoCount,
+            sizeFreed: deletionSize,
+            wasLastGroup: wasLastGroup
+        )
+    }
+
+    /// Cleans all reviewed groups by storing pending batch cleanup info, removing from UI,
+    /// and scheduling delayed deletion with undo support. Remains on review screen.
+    /// - Returns: CleanupResult indicating total photos cleaned and if all groups were cleaned.
+    func cleanAllReviewedGroups() -> CleanupResult {
+        // Get reviewed groups
+        let reviewedGroups = groups.filter { reviewedGroupIds.contains($0.id) }
+
+        guard !reviewedGroups.isEmpty else {
+            // No reviewed groups, just clean current group
+            return cleanCurrentGroup()
+        }
+
+        let wasLastGroups = reviewedGroups.count == groups.count
+
+        // Collect all photos to delete from reviewed groups
+        var allPhotosToDelete: [PhotoInfo] = []
+        var totalDeletionSize: Int64 = 0
+
+        for group in reviewedGroups {
+            allPhotosToDelete.append(contentsOf: group.photosToDelete)
+            totalDeletionSize += group.totalDeletionSize
+        }
+
+        // If nothing to delete, just remove the groups and advance
+        if allPhotosToDelete.isEmpty {
+            let reviewedGroupIds = Set(reviewedGroups.map { $0.id })
+            for groupId in reviewedGroupIds {
+                self.reviewedGroupIds.remove(groupId)
+            }
+            groups.removeAll { reviewedGroupIds.contains($0.id) }
+
+            // Select next available group
+            if groups.isEmpty {
+                selectedGroupId = nil
+            } else if let currentId = selectedGroupId, !groups.contains(where: { $0.id == currentId }) {
+                selectedGroupId = groups.first?.id
+            }
+
+            return CleanupResult(photosDeleted: 0, sizeFreed: 0, wasLastGroup: wasLastGroups)
+        }
+
+        // Cancel any existing pending deletion
+        pendingDeletionTask?.cancel()
+        pendingCleanup = nil
+
+        // Store pending batch cleanup info (don't delete yet)
+        pendingBatchCleanup = PendingBatchCleanupInfo(
+            groupIds: reviewedGroups.map { $0.id },
+            photosToDelete: allPhotosToDelete,
+            deletionSize: totalDeletionSize,
+            groupInfos: reviewedGroups
+        )
+
+        // Remove reviewed groups from UI
+        let reviewedGroupIdSet = Set(reviewedGroups.map { $0.id })
+        for groupId in reviewedGroupIdSet {
+            self.reviewedGroupIds.remove(groupId)
+        }
+        groups.removeAll { reviewedGroupIdSet.contains($0.id) }
+
+        // Select next available group
+        if groups.isEmpty {
+            selectedGroupId = nil
+        } else if let currentId = selectedGroupId, !groups.contains(where: { $0.id == currentId }) {
+            selectedGroupId = groups.first?.id
+        }
+
+        // Show toast with undo action
+        let photoCount = allPhotosToDelete.count
+        let sizeString = ByteCountFormatter.string(fromByteCount: totalDeletionSize, countStyle: .file)
+        toastManager.show(
+            message: "Deleting \(photoCount) photo\(photoCount == 1 ? "" : "s") (\(sizeString))",
+            undoAction: { [weak self] in
+                self?.undoPendingBatchCleanup()
+            }
+        )
+
+        // Schedule delayed commit
+        pendingDeletionTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+
+            // Check if task was cancelled (user pressed undo)
+            guard !Task.isCancelled else { return }
+
+            await self?.commitPendingBatchCleanup()
+        }
+
+        return CleanupResult(
+            photosDeleted: photoCount,
+            sizeFreed: totalDeletionSize,
+            wasLastGroup: wasLastGroups
+        )
+    }
+
+    /// Removes a group from the UI and advances selection to the next group.
+    /// - Parameters:
+    ///   - groupIndex: The index of the group to remove.
+    ///   - groupId: The ID of the group to remove.
+    private func removeGroupAndAdvance(groupIndex: Int, groupId: Int64) {
+        // Remove from reviewed set
+        reviewedGroupIds.remove(groupId)
+
+        // Remove group from array
+        groups.remove(at: groupIndex)
+
+        // Select next group (or previous if at end, or nil if empty)
+        if groups.isEmpty {
+            selectedGroupId = nil
+        } else if groupIndex < groups.count {
+            // Select the group that's now at the same index (the "next" group)
+            selectedGroupId = groups[groupIndex].id
+        } else {
+            // We were at the end, select the previous (now last) group
+            selectedGroupId = groups[groupIndex - 1].id
+        }
+    }
+
     // MARK: - Export
 
     /// Exports a report of duplicate findings.
@@ -815,5 +1031,148 @@ final class DuplicatesViewModel {
     func clearError() {
         lastError = nil
         showErrorAlert = false
+    }
+
+    // MARK: - Undo Operations
+
+    /// Undoes the pending cleanup operation by canceling the delayed deletion
+    /// and restoring the group to the UI.
+    func undoPendingCleanup() {
+        guard let cleanup = pendingCleanup else { return }
+
+        // Cancel the pending deletion task
+        pendingDeletionTask?.cancel()
+        pendingDeletionTask = nil
+
+        // Restore group to UI at the beginning
+        groups.insert(cleanup.groupInfo, at: 0)
+        selectedGroupId = cleanup.groupId
+
+        // Clear pending cleanup
+        pendingCleanup = nil
+
+        toastManager.dismiss()
+        toastManager.show(message: "Restored \(cleanup.photosToDelete.count) photos")
+    }
+
+    /// Commits the pending cleanup by actually deleting the photos.
+    /// Called automatically after toast timeout if not undone.
+    private func commitPendingCleanup() async {
+        guard let cleanup = pendingCleanup else { return }
+
+        isDeletingInProgress = true
+
+        do {
+            // Collect assets and log entries
+            var assetsToDelete: [PHAsset] = []
+            var deletionEntries: [DeletionLogEntry] = []
+
+            for photo in cleanup.photosToDelete {
+                if let asset = photo.asset {
+                    assetsToDelete.append(asset)
+                    deletionEntries.append(DeletionLogEntry(
+                        photoId: photo.id,
+                        groupId: cleanup.groupId
+                    ))
+                }
+            }
+
+            // Delete from Photos library
+            try await photoLibrary.deletePhotos(assetsToDelete)
+
+            // Log deletions
+            try database.saveDeletionLogEntries(deletionEntries)
+
+            // Clean up database
+            let deletedPhotoIds = deletionEntries.map { $0.photoId }
+            try database.deleteGroupMembers(photoIds: deletedPhotoIds)
+            try database.cleanupSingleMemberGroups()
+
+        } catch {
+            handleError(error)
+        }
+
+        pendingCleanup = nil
+        isDeletingInProgress = false
+    }
+
+    /// Undoes the pending batch cleanup operation by canceling the delayed deletion
+    /// and restoring the groups to the UI.
+    func undoPendingBatchCleanup() {
+        guard let cleanup = pendingBatchCleanup else { return }
+
+        // Cancel the pending deletion task
+        pendingDeletionTask?.cancel()
+        pendingDeletionTask = nil
+
+        // Restore groups to UI at the beginning
+        for groupInfo in cleanup.groupInfos.reversed() {
+            groups.insert(groupInfo, at: 0)
+        }
+
+        // Re-add to reviewed set
+        for groupId in cleanup.groupIds {
+            reviewedGroupIds.insert(groupId)
+        }
+
+        // Select first restored group
+        if let firstGroupId = cleanup.groupIds.first {
+            selectedGroupId = firstGroupId
+        }
+
+        // Clear pending batch cleanup
+        pendingBatchCleanup = nil
+
+        toastManager.dismiss()
+        toastManager.show(message: "Restored \(cleanup.photosToDelete.count) photos")
+    }
+
+    /// Commits the pending batch cleanup by actually deleting the photos.
+    /// Called automatically after toast timeout if not undone.
+    private func commitPendingBatchCleanup() async {
+        guard let cleanup = pendingBatchCleanup else { return }
+
+        isDeletingInProgress = true
+
+        do {
+            // Collect assets and log entries
+            var assetsToDelete: [PHAsset] = []
+            var deletionEntries: [DeletionLogEntry] = []
+
+            // Create a map of photo IDs to group IDs for logging
+            var photoToGroupMap: [String: Int64] = [:]
+            for groupInfo in cleanup.groupInfos {
+                for photo in groupInfo.photosToDelete {
+                    photoToGroupMap[photo.id] = groupInfo.id
+                }
+            }
+
+            for photo in cleanup.photosToDelete {
+                if let asset = photo.asset, let groupId = photoToGroupMap[photo.id] {
+                    assetsToDelete.append(asset)
+                    deletionEntries.append(DeletionLogEntry(
+                        photoId: photo.id,
+                        groupId: groupId
+                    ))
+                }
+            }
+
+            // Delete from Photos library
+            try await photoLibrary.deletePhotos(assetsToDelete)
+
+            // Log deletions
+            try database.saveDeletionLogEntries(deletionEntries)
+
+            // Clean up database
+            let deletedPhotoIds = deletionEntries.map { $0.photoId }
+            try database.deleteGroupMembers(photoIds: deletedPhotoIds)
+            try database.cleanupSingleMemberGroups()
+
+        } catch {
+            handleError(error)
+        }
+
+        pendingBatchCleanup = nil
+        isDeletingInProgress = false
     }
 }

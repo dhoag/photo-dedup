@@ -68,6 +68,8 @@ final class ScanState {
         switch progress.phase {
         case .preparing:
             return "Preparing photos..."
+        case .loading:
+            return "Loading photos..."
         case .hashing:
             return "Analyzing photos (\(progress.processedPhotos)/\(progress.totalPhotos))..."
         case .embedding:

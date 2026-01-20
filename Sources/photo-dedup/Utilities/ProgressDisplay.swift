@@ -107,6 +107,38 @@ final class ProgressDisplay {
             phaseNewCount = progress.newEmbeddingCount
         }
 
+        // Preparing phase is just a brief message, no progress display
+        if progress.phase == .preparing {
+            return
+        }
+
+        // Handle time-based progress for loading phase
+        if progress.phase == .loading {
+            let timeProgress = calculateTimeBasedProgress(progress)
+            let percent = Formatting.formatPercent(timeProgress)
+
+            var line = "[\(phaseName(for: progress.phase))] \(percent)"
+
+            // Add remaining time estimate
+            if let loadingStartedAt = progress.loadingStartedAt,
+               let estimatedLoadTime = progress.estimatedLoadTime {
+                let elapsed = Date().timeIntervalSince(loadingStartedAt)
+                let remaining = max(0, estimatedLoadTime - elapsed)
+                line += " (\(formatRemainingTime(remaining)) remaining)"
+            }
+
+            if isTTY {
+                clearLine()
+                print(line, terminator: "")
+                fflush(stdout)
+            } else {
+                print(line)
+            }
+
+            lastLineLength = line.count
+            return
+        }
+
         let phaseName = phaseName(for: progress.phase)
         let percent = Formatting.formatPercent(progress.progress)
         let processed = Formatting.formatNumber(progress.processedPhotos)
@@ -153,6 +185,49 @@ final class ProgressDisplay {
         } else if progress.phase == .embedding && (progress.cachedEmbeddingCount > 0 || progress.newEmbeddingCount > 0) {
             phaseCachedCount = progress.cachedEmbeddingCount
             phaseNewCount = progress.newEmbeddingCount
+        }
+
+        // Preparing phase is just a brief message, no progress bar
+        if progress.phase == .preparing {
+            return
+        }
+
+        // Handle time-based progress for loading phase
+        if progress.phase == .loading {
+            let timeProgress = calculateTimeBasedProgress(progress)
+
+            // Only update if progress changed significantly
+            let progressPercent = (timeProgress * 100).rounded()
+            if progressPercent == (lastProgress * 100).rounded() {
+                return
+            }
+            lastProgress = timeProgress
+
+            let bar = renderProgressBar(timeProgress)
+            let percent = Formatting.formatPercent(timeProgress)
+
+            var line = "[\(bar)] \(percent)"
+
+            // Add remaining time estimate
+            if let loadingStartedAt = progress.loadingStartedAt,
+               let estimatedLoadTime = progress.estimatedLoadTime {
+                let elapsed = Date().timeIntervalSince(loadingStartedAt)
+                let remaining = max(0, estimatedLoadTime - elapsed)
+                line += " (\(formatRemainingTime(remaining)) remaining)"
+            }
+
+            if isTTY {
+                clearLine()
+                print(line, terminator: "")
+                fflush(stdout)
+            } else {
+                if Int(progressPercent) % 10 == 0 {
+                    print(line)
+                }
+            }
+
+            lastLineLength = line.count
+            return  // Don't fall through to normal count-based display
         }
 
         // Only update if progress changed significantly (avoid flicker)
@@ -286,6 +361,34 @@ final class ProgressDisplay {
         phaseNewCount = 0
     }
 
+    // MARK: - Time-Based Progress
+
+    /// Calculates progress based on elapsed time vs estimated time.
+    private func calculateTimeBasedProgress(_ progress: ScanProgress) -> Double {
+        guard let loadingStartedAt = progress.loadingStartedAt,
+              let estimatedLoadTime = progress.estimatedLoadTime,
+              estimatedLoadTime > 0 else {
+            return 0
+        }
+
+        let elapsed = Date().timeIntervalSince(loadingStartedAt)
+        // Cap at 95% to avoid showing "complete" before actually done
+        return min(0.95, elapsed / estimatedLoadTime)
+    }
+
+    /// Formats remaining time for display.
+    private func formatRemainingTime(_ remaining: TimeInterval) -> String {
+        if remaining < 1 {
+            return "<1s"
+        } else if remaining < 60 {
+            return "~\(Int(remaining))s"
+        } else {
+            let minutes = Int(remaining / 60)
+            let seconds = Int(remaining.truncatingRemainder(dividingBy: 60))
+            return "~\(minutes)m \(seconds)s"
+        }
+    }
+
     // MARK: - Phase Names
 
     /// Returns a human-readable name for a scan phase.
@@ -293,6 +396,8 @@ final class ProgressDisplay {
         switch phase {
         case .preparing:
             return "Preparing"
+        case .loading:
+            return "Loading photos"
         case .hashing:
             return "Loading and hashing"
         case .embedding:

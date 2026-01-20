@@ -513,6 +513,15 @@ extension DatabaseManager {
         }
     }
 
+    /// Saves a group member to the database (insert or update).
+    /// - Parameter member: The group member to save.
+    public func saveGroupMember(_ member: GroupMember) throws {
+        let db = try writer()
+        try db.write { db in
+            try member.save(db)
+        }
+    }
+
     /// Deletes groups that have fewer than 2 members (no longer valid duplicate groups).
     /// Also cleans up orphaned groups that have no members at all.
     /// - Returns: The number of groups deleted.
@@ -598,6 +607,18 @@ extension DatabaseManager {
             try DeletionLogEntry
                 .filter(DeletionLogEntry.Columns.groupId == groupId)
                 .fetchAll(db)
+        }
+    }
+
+    /// Deletes deletion log entries for the given photo IDs.
+    /// - Parameter photoIds: The photo IDs whose deletion log entries should be removed.
+    public func deleteDeletionLogEntries(photoIds: [String]) throws {
+        guard !photoIds.isEmpty else { return }
+        let db = try writer()
+        try db.write { db in
+            try DeletionLogEntry
+                .filter(photoIds.contains(DeletionLogEntry.Columns.photoId))
+                .deleteAll(db)
         }
     }
 }

@@ -427,7 +427,7 @@ struct ScanProgressView: View {
         guard let progress = scanViewModel.progress else { return 0 }
 
         switch progress.phase {
-        case .preparing:
+        case .preparing, .loading:
             return 0
         case .hashing, .embedding:
             return 1
@@ -443,7 +443,7 @@ struct ScanProgressView: View {
         guard let progress = scanViewModel.progress else { return nil }
 
         switch progress.phase {
-        case .preparing:
+        case .preparing, .loading:
             return [progress.progress, 0.0, 0.0]
         case .hashing, .embedding:
             return [1.0, progress.progress, 0.0]
@@ -840,6 +840,14 @@ struct DuplicateBrowserView: View {
                 }
             }
         }
+        .toast(
+            isPresented: .init(
+                get: { viewModel.toastManager.isShowing },
+                set: { viewModel.toastManager.isShowing = $0 }
+            ),
+            message: viewModel.toastManager.message,
+            undoAction: viewModel.toastManager.undoAction
+        )
         .searchable(text: $searchText, placement: .sidebar, prompt: "Search groups...")
         .background(PDTokens.Colors.background)
         .toolbar {
@@ -1143,17 +1151,34 @@ struct DuplicateBrowserView: View {
 
             Spacer()
 
-            // Deduplicate button - opens Trust Dashboard
+            // Clean button - behavior depends on Trust Mode
             Button {
-                appState?.journey.transition(to: .trustDashboard)
+                let result: DuplicatesViewModel.CleanupResult
+                if appState?.journey.trustModeEnabled == true {
+                    // Trust mode: clean all reviewed groups (or current if none reviewed)
+                    result = viewModel.cleanAllReviewedGroups()
+                } else {
+                    // Normal mode: clean current group only
+                    result = viewModel.cleanCurrentGroup()
+                }
+                // If all groups are cleaned, navigate to post-run summary
+                if result.wasLastGroup {
+                    appState?.journey.transition(to: .postRunSummary)
+                }
             } label: {
-                Text("Deduplicate \(viewModel.reviewedCount) (\(viewModel.formattedDeletionSize))")
-                    .font(PDTokens.Typography.bodyMedium)
-                    .padding(.horizontal, PDTokens.Spacing.lg)
-                    .padding(.vertical, PDTokens.Spacing.sm)
+                Group {
+                    if appState?.journey.trustModeEnabled == true {
+                        Text("Clean \(viewModel.reviewedCount) (\(viewModel.formattedDeletionSize))")
+                    } else {
+                        Text("Clean")
+                    }
+                }
+                .font(PDTokens.Typography.bodyMedium)
+                .padding(.horizontal, PDTokens.Spacing.lg)
+                .padding(.vertical, PDTokens.Spacing.sm)
             }
             .pdPrimary()
-            .disabled(viewModel.reviewedCount == 0)
+            // Never disabled - always able to clean current selection
         }
         .padding(PDTokens.Spacing.md)
         .background(PDTokens.Colors.surface)

@@ -85,6 +85,8 @@ final class ScanViewModel {
         switch progress.phase {
         case .preparing:
             return "Preparing..."
+        case .loading:
+            return "Loading photos..."
         case .hashing:
             return "Loading and hashing..."
         case .embedding:

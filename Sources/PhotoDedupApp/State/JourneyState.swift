@@ -146,20 +146,14 @@ enum TrustModeOfferConfig {
     /// Minimum reviewed groups before offering Trust Mode
     static let reviewedGroupsThreshold: Int = 10
 
-    /// Minimum acceptance rate for recommendations
-    static let acceptedRateThreshold: Double = 0.80
-
-    /// Minimum sessions with scans in the window period
-    static let sessionsWithScanThreshold: Int = 2
-
-    /// Window for counting sessions (7 days)
-    static let sessionsWindow: TimeInterval = 7 * 24 * 60 * 60
-
     /// Maximum dismissals before suppressing the offer
     static let maxDismissals: Int = 2
 
     /// Window for counting dismissals (30 days)
     static let dismissalWindow: TimeInterval = 30 * 24 * 60 * 60
+
+    // Removed: acceptedRateThreshold, sessionsWithScanThreshold, sessionsWindow
+    // Trust Mode now only requires reviewing 10 groups
 }
 
 // MARK: - Journey State Manager
@@ -329,10 +323,7 @@ final class JourneyStateManager {
     // MARK: - Trust Mode Logic
 
     /// Determines if Trust Mode should be offered based on metrics.
-    /// Offer when any of the following are true (and not suppressed):
-    /// - User has reviewed >= 10 groups
-    /// - User has >= 80% acceptance rate
-    /// - User has run scans in >= 2 sessions within 7 days
+    /// Offer when user has reviewed >= 10 groups (and not suppressed).
     func shouldOfferTrustMode() -> Bool {
         // Don't offer if already enabled
         guard !trustModeEnabled else { return false }
@@ -342,12 +333,8 @@ final class JourneyStateManager {
             return false
         }
 
-        // Check offer criteria (any true triggers offer)
-        let reviewedEnough = metrics.reviewedGroups >= TrustModeOfferConfig.reviewedGroupsThreshold
-        let highAcceptance = metrics.acceptedRecommendationRate >= TrustModeOfferConfig.acceptedRateThreshold
-        let multipleSessionsWithScan = metrics.sessionsWithScanIn7Days >= TrustModeOfferConfig.sessionsWithScanThreshold
-
-        return reviewedEnough || highAcceptance || multipleSessionsWithScan
+        // Offer after reviewing enough groups
+        return metrics.reviewedGroups >= TrustModeOfferConfig.reviewedGroupsThreshold
     }
 
     /// Records a review decision for metrics tracking.
