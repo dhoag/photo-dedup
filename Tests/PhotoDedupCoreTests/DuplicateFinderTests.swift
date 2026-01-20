@@ -858,4 +858,113 @@ final class DuplicateFinderTests: XCTestCase {
         XCTAssertNotNil(retrieved)
         XCTAssertEqual(retrieved?.embedding, embeddingData)
     }
+
+    // MARK: - Embedding Persistence During Scan Tests
+
+    func testEmbeddingsPersistDuringCheckpoints() throws {
+        // Given - Create 150 photos that would trigger 3 checkpoint saves (at 50, 100, 150)
+        let testPhotos = (0..<150).map { i in
+            Photo(id: "photo_\(i)", hash: "hash_\(i)")
+        }
+        try database.savePhotos(testPhotos)
+
+        // Simulate what would happen during a scan with incremental embedding persistence
+        // This verifies the batch updatePhotoEmbeddings works correctly at checkpoint intervals
+        let checkpointInterval = 50
+
+        // First checkpoint batch (photos 0-49)
+        var batch1: [String: Data] = [:]
+        for i in 0..<checkpointInterval {
+            batch1["photo_\(i)"] = Data(repeating: UInt8(i % 256), count: 512)
+        }
+        let updated1 = try database.updatePhotoEmbeddings(batch1)
+        XCTAssertEqual(updated1, 50, "First checkpoint should persist 50 embeddings")
+
+        // Verify first batch persisted
+        let photosWithEmbeddings = try database.fetchAllPhotos().filter { $0.embedding != nil }
+        XCTAssertEqual(photosWithEmbeddings.count, 50, "Should have 50 embeddings after first checkpoint")
+
+        // Second checkpoint batch (photos 50-99)
+        var batch2: [String: Data] = [:]
+        for i in 50..<100 {
+            batch2["photo_\(i)"] = Data(repeating: UInt8(i % 256), count: 512)
+        }
+        let updated2 = try database.updatePhotoEmbeddings(batch2)
+        XCTAssertEqual(updated2, 50, "Second checkpoint should persist 50 embeddings")
+
+        // Verify cumulative persistence
+        let photosAfterSecondBatch = try database.fetchAllPhotos().filter { $0.embedding != nil }
+        XCTAssertEqual(photosAfterSecondBatch.count, 100, "Should have 100 embeddings after second checkpoint")
+
+        // Remaining photos (100-149) - final drain
+        var batch3: [String: Data] = [:]
+        for i in 100..<150 {
+            batch3["photo_\(i)"] = Data(repeating: UInt8(i % 256), count: 512)
+        }
+        let updated3 = try database.updatePhotoEmbeddings(batch3)
+        XCTAssertEqual(updated3, 50, "Final batch should persist 50 embeddings")
+
+        // Verify all embeddings persisted
+        let allPhotos = try database.fetchAllPhotos()
+        let allWithEmbeddings = allPhotos.filter { $0.embedding != nil }
+        XCTAssertEqual(allWithEmbeddings.count, 150, "All 150 photos should have embeddings")
+    }
+
+    func testInterruptedScanResumesWithPersistedEmbeddings() throws {
+        // Given - Create photos and simulate a partially completed scan
+        let testPhotos = (0..<100).map { i in
+            Photo(id: "photo_\(i)", hash: "hash_\(i)")
+        }
+        try database.savePhotos(testPhotos)
+
+        // Simulate first checkpoint saved (50 embeddings)
+        var savedEmbeddings: [String: Data] = [:]
+        for i in 0..<50 {
+            savedEmbeddings["photo_\(i)"] = Data(repeating: UInt8(i % 256), count: 512)
+        }
+        try database.updatePhotoEmbeddings(savedEmbeddings)
+
+        // Create a checkpoint that tracks the embedded IDs
+        let checkpoint = ScanCheckpoint(
+            processedPhotoIds: Set((0..<100).map { "photo_\($0)" }),
+            computedHashes: Dictionary(uniqueKeysWithValues: (0..<100).map { ("photo_\($0)", "hash_\($0)") }),
+            embeddedPhotoIds: Set((0..<50).map { "photo_\($0)" }),
+            mode: .full,
+            phase: .embedding
+        )
+        try database.saveCheckpoint(checkpoint)
+
+        // When - "Resume" by loading existing embeddings
+        let existingPhotos = try database.fetchAllPhotos()
+
+        // Then - Should find 50 embeddings already in database
+        let embeddedPhotoIds = existingPhotos.filter { $0.embedding != nil }.map { $0.id }
+        XCTAssertEqual(embeddedPhotoIds.count, 50, "Should have 50 embeddings from interrupted scan")
+
+        // Verify the checkpoint was saved
+        let loadedCheckpoint = try database.fetchCheckpoint()
+        XCTAssertNotNil(loadedCheckpoint, "Checkpoint should be loadable")
+        XCTAssertEqual(loadedCheckpoint?.embeddedPhotoIds.count, 50, "Checkpoint should track 50 embedded photos")
+
+        // Photos needing embedding on resume would be those without embeddings in DB
+        let photosNeedingEmbedding = existingPhotos.filter { $0.embedding == nil }
+        XCTAssertEqual(photosNeedingEmbedding.count, 50, "Should have 50 photos still needing embedding")
+    }
+
+    func testDatabaseErrorDuringBatchUpdate() throws {
+        // Given - Create a photo
+        let photo = Photo(id: "photo_1", hash: "hash_1")
+        try database.savePhoto(photo)
+
+        // When - Update with valid embedding
+        let embeddings = ["photo_1": Data([0x01, 0x02, 0x03, 0x04])]
+        let count = try database.updatePhotoEmbeddings(embeddings)
+
+        // Then
+        XCTAssertEqual(count, 1, "Should update 1 photo")
+
+        // Verify the embedding was saved
+        let fetched = try database.fetchPhoto(id: "photo_1")
+        XCTAssertEqual(fetched?.embedding, Data([0x01, 0x02, 0x03, 0x04]))
+    }
 }

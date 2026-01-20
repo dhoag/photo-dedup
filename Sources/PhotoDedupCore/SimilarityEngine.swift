@@ -93,13 +93,18 @@ public struct SimilarPair: Equatable, Sendable {
 /// ```swift
 /// let engine = SimilarityEngine()
 ///
-/// // Generate embeddings for photos
+/// // Generate embeddings for photos with optional incremental handler
 /// let embeddings = try await engine.generateEmbeddings(
 ///     for: assets,
-///     using: photoLibrary
-/// ) { completed, total in
-///     print("Progress: \(completed)/\(total)")
-/// }
+///     using: photoLibrary,
+///     embeddingHandler: { photoId, embedding in
+///         // Called for each embedding as it completes (for incremental persistence)
+///         try? database.updatePhotoEmbedding(id: photoId, embedding: embedding)
+///     },
+///     progressHandler: { completed, total in
+///         print("Progress: \(completed)/\(total)")
+///     }
+/// )
 ///
 /// // Find similar pairs
 /// let pairs = engine.findSimilarPairs(embeddings: embeddings, threshold: 0.95)
@@ -181,22 +186,24 @@ public final class SimilarityEngine: @unchecked Sendable {
     /// - Parameters:
     ///   - assets: The PHAssets to generate embeddings for.
     ///   - photoLibrary: The PhotoLibraryManager to use for fetching image data.
-    ///   - progress: A callback reporting (completed, total) counts.
+    ///   - embeddingHandler: Optional callback called with each (photoId, embedding) as they complete.
+    ///   - progressHandler: A callback reporting (completed, total) counts.
     /// - Returns: A dictionary mapping asset.localIdentifier to embedding Data.
     /// - Throws: SimilarityEngineError if a critical error occurs.
     public func generateEmbeddings(
         for assets: [PHAsset],
         using photoLibrary: PhotoLibraryManager,
-        progress: @escaping (Int, Int) -> Void
+        embeddingHandler: ((String, Data) -> Void)? = nil,
+        progressHandler: @escaping (Int, Int) -> Void
     ) async throws -> [String: Data] {
         let total = assets.count
         guard total > 0 else {
-            progress(0, 0)
+            progressHandler(0, 0)
             return [:]
         }
 
         // Report initial progress
-        progress(0, total)
+        progressHandler(0, total)
 
         // Use a thread-safe dictionary for collecting results
         let results = SafeEmbeddingDictionary()
@@ -235,12 +242,14 @@ public final class SimilarityEngine: @unchecked Sendable {
 
                     if let embedding = result.embedding {
                         results.set(embedding, for: result.assetId)
+                        // Call embedding handler with individual result for incremental persistence
+                        embeddingHandler?(result.assetId, embedding)
                     } else if let error = result.error, error != "Cancelled" {
                         self.logger.warning("Failed to generate embedding for asset \(result.assetId): \(error)")
                     }
 
                     let completed = completedCount.increment()
-                    progress(completed, total)
+                    progressHandler(completed, total)
                 }
             }
         }

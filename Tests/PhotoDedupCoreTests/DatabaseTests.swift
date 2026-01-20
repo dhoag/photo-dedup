@@ -488,4 +488,63 @@ final class DatabaseTests: XCTestCase {
         // We don't open it (to avoid side effects), but we can verify it's configured
         XCTAssertFalse(manager.isOpen)
     }
+
+    // MARK: - Batch Embedding Persistence Tests
+
+    func testUpdatePhotoEmbeddingsEmpty() throws {
+        // Empty dictionary should return 0
+        let updatedCount = try databaseManager.updatePhotoEmbeddings([:])
+        XCTAssertEqual(updatedCount, 0)
+    }
+
+    func testUpdatePhotoEmbeddingsBatch() throws {
+        // Create test photos in database (simulating photos that need embedding)
+        let testPhotos = (0..<100).map { i in
+            Photo(id: "test_photo_\(i)", hash: "hash_\(i)")
+        }
+        try databaseManager.savePhotos(testPhotos)
+
+        // Verify no embeddings initially
+        let initialPhotos = try databaseManager.fetchAllPhotos()
+        let initialEmbeddingCount = initialPhotos.filter { $0.embedding != nil }.count
+        XCTAssertEqual(initialEmbeddingCount, 0, "Should have no embeddings initially")
+
+        // Test batch embedding update for first 50 photos
+        var testEmbeddings: [String: Data] = [:]
+        for i in 0..<50 {
+            testEmbeddings["test_photo_\(i)"] = Data(repeating: UInt8(i % 256), count: 512)
+        }
+
+        let updatedCount = try databaseManager.updatePhotoEmbeddings(testEmbeddings)
+        XCTAssertEqual(updatedCount, 50, "Should update 50 photos")
+
+        // Verify embeddings persisted
+        let photosWithEmbeddings = try databaseManager.fetchAllPhotos().filter { $0.embedding != nil }
+        XCTAssertEqual(photosWithEmbeddings.count, 50, "Should have 50 photos with embeddings")
+
+        // Verify remaining photos still have no embeddings
+        let photosWithoutEmbeddings = try databaseManager.fetchAllPhotos().filter { $0.embedding == nil }
+        XCTAssertEqual(photosWithoutEmbeddings.count, 50, "Should have 50 photos without embeddings")
+    }
+
+    func testUpdatePhotoEmbeddingsNonexistent() throws {
+        // Create some photos
+        let photo = Photo(id: "existing_photo", hash: "hash")
+        try databaseManager.savePhoto(photo)
+
+        // Try to update embeddings including non-existent photo IDs
+        let embeddings: [String: Data] = [
+            "existing_photo": Data([0x01, 0x02]),
+            "nonexistent_1": Data([0x03, 0x04]),
+            "nonexistent_2": Data([0x05, 0x06])
+        ]
+
+        // Should only update the existing photo (gracefully skip non-existent)
+        let updatedCount = try databaseManager.updatePhotoEmbeddings(embeddings)
+        XCTAssertEqual(updatedCount, 1, "Should only update 1 existing photo")
+
+        // Verify the existing photo was updated
+        let fetched = try databaseManager.fetchPhoto(id: "existing_photo")
+        XCTAssertEqual(fetched?.embedding, Data([0x01, 0x02]))
+    }
 }

@@ -573,6 +573,12 @@ public final class DuplicateFinder: @unchecked Sendable {
                 logger.info("Total photos needing embedding: \(photosNeedingEmbeddingAssets.count)")
             }
 
+            // Save photos to database before embedding generation
+            // This enables incremental embedding persistence during checkpoints
+            let photosToSave = Array(photosDict.values)
+            try database.savePhotos(photosToSave)
+            logger.debug("Saved \(photosToSave.count) photos to database before embedding generation")
+
             let (embeddings, embeddedPhotosDict) = try await generateEmbeddingsWithCheckpoint(
                 assetsToProcess: photosNeedingEmbeddingAssets,
                 assetDict: expandedAssetDict,
@@ -935,19 +941,20 @@ public final class DuplicateFinder: @unchecked Sendable {
             }
         }
 
-        // Get embedded IDs from checkpoint (used for progress tracking, but NOT for skipping)
-        // Note: checkpoint.embeddedPhotoIds tracks photos that were embedded in the interrupted
-        // session, but those embeddings were never saved to the database (only saved on completion).
-        // We cannot use checkpointEmbeddedIds to skip photos - we must re-compute any embeddings
-        // that aren't actually in the database.
+        // Get embedded IDs from checkpoint for progress tracking.
+        // With incremental persistence, checkpoint-embedded photos should now have
+        // embeddings in the database. We still track IDs for accurate progress reporting.
         let checkpointEmbeddedIds = checkpoint?.embeddedPhotoIds ?? Set<String>()
         if !checkpointEmbeddedIds.isEmpty {
-            logger.info("Resume: checkpoint had \(checkpointEmbeddedIds.count) embedded photos, but embeddings weren't persisted - will re-compute")
+            // Verify how many checkpoint embeddings are actually in database
+            let embeddingsInDb = existingEmbeddings.keys.filter { checkpointEmbeddedIds.contains($0) }.count
+            logger.info("Resume: checkpoint had \(checkpointEmbeddedIds.count) embedded photos, \(embeddingsInDb) found in database")
         }
 
         // Determine which of the assets to process need embedding
         // Exclude: photos in exact groups, photos with existing embeddings in DB
-        // Note: We do NOT skip based on checkpointEmbeddedIds because those embeddings were lost
+        // Note: With incremental persistence, checkpoint-embedded photos should already
+        // have embeddings in existingEmbeddings, so they'll be skipped automatically.
         let photosNeedingEmbedding = assetsToProcess.filter { asset in
             let id = asset.localIdentifier
             return !excludePhotoIds.contains(id) &&
@@ -985,10 +992,16 @@ public final class DuplicateFinder: @unchecked Sendable {
                 computedHashes: photosDict.compactMapValues { $0.hash }
             )
 
-            // Generate embeddings with progress tracking
+            // Create accumulator for incremental saves
+            let embeddingAccumulator = EmbeddingAccumulator()
+
+            // Generate embeddings with incremental persistence
             let newEmbeddings = try await similarityEngine.generateEmbeddings(
                 for: photosNeedingEmbedding,
-                using: photoLibrary
+                using: photoLibrary,
+                embeddingHandler: { [embeddingAccumulator] photoId, embedding in
+                    embeddingAccumulator.add(photoId, embedding)
+                }
             ) { [weak self] completed, total in
                 guard let self = self else { return }
 
@@ -1008,16 +1021,44 @@ public final class DuplicateFinder: @unchecked Sendable {
                     newEmbeddingCount: totalToEmbed
                 )
 
-                // Create and PERSIST checkpoint periodically
+                // Save embeddings and checkpoint periodically
                 if completed > 0 && completed % Self.checkpointInterval == 0 {
+                    // Persist accumulated embeddings to database
+                    let pendingEmbeddings = embeddingAccumulator.drain()
+                    if !pendingEmbeddings.isEmpty {
+                        do {
+                            try self.database.updatePhotoEmbeddings(pendingEmbeddings)
+                            self.logger.debug("Persisted \(pendingEmbeddings.count) embeddings to database")
+                        } catch {
+                            self.logger.error("Failed to persist embeddings to database: \(error.localizedDescription)")
+                            embeddingAccumulator.setError(error)
+                        }
+                    }
+
+                    // Create and persist checkpoint
                     let checkpointData = embeddingState.createCheckpoint(completedCount: completed)
                     currentProgress.lastCheckpoint = checkpointData.toJSON()
-
-                    // Persist to database
-                    try? self.database.saveCheckpoint(checkpointData)
+                    do {
+                        try self.database.saveCheckpoint(checkpointData)
+                    } catch {
+                        self.logger.error("Failed to save checkpoint: \(error.localizedDescription)")
+                        embeddingAccumulator.setError(error)
+                    }
                 }
 
                 progressHandler(currentProgress)
+            }
+
+            // Check for any errors that occurred during embedding persistence
+            if let persistenceError = embeddingAccumulator.getError() {
+                throw DuplicateFinderError.databaseError("Failed to persist embeddings: \(persistenceError.localizedDescription)")
+            }
+
+            // Save any remaining embeddings after generation completes
+            let remainingEmbeddings = embeddingAccumulator.drain()
+            if !remainingEmbeddings.isEmpty {
+                try database.updatePhotoEmbeddings(remainingEmbeddings)
+                logger.debug("Persisted final \(remainingEmbeddings.count) embeddings to database")
             }
 
             // Add new embeddings to result
@@ -1121,6 +1162,59 @@ public final class DuplicateFinder: @unchecked Sendable {
                 mode: mode,
                 phase: .embedding
             )
+        }
+    }
+
+    /// Thread-safe accumulator for embeddings pending database save.
+    private final class EmbeddingAccumulator: @unchecked Sendable {
+        private let lock = NSLock()
+        private var pending: [String: Data] = [:]
+        private var savedCount = 0
+        private var capturedError: Error?
+
+        func add(_ id: String, _ embedding: Data) {
+            lock.lock()
+            defer { lock.unlock() }
+            pending[id] = embedding
+        }
+
+        func count() -> Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return pending.count
+        }
+
+        func totalSaved() -> Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return savedCount
+        }
+
+        /// Captures an error that occurred during persistence.
+        func setError(_ error: Error) {
+            lock.lock()
+            defer { lock.unlock() }
+            // Only capture the first error
+            if capturedError == nil {
+                capturedError = error
+            }
+        }
+
+        /// Returns the captured error, if any.
+        func getError() -> Error? {
+            lock.lock()
+            defer { lock.unlock() }
+            return capturedError
+        }
+
+        /// Drains pending embeddings for saving. Returns the embeddings and clears the pending buffer.
+        func drain() -> [String: Data] {
+            lock.lock()
+            defer { lock.unlock() }
+            let result = pending
+            savedCount += pending.count
+            pending = [:]
+            return result
         }
     }
 

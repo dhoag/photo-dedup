@@ -329,6 +329,28 @@ extension DatabaseManager {
         }
     }
 
+    /// Updates embeddings for multiple photos in a single transaction.
+    /// Photos that don't exist in the database are skipped (no error).
+    /// - Parameter embeddings: Dictionary mapping photo ID to embedding Data.
+    /// - Returns: Number of photos successfully updated.
+    @discardableResult
+    public func updatePhotoEmbeddings(_ embeddings: [String: Data]) throws -> Int {
+        guard !embeddings.isEmpty else { return 0 }
+
+        let db = try writer()
+        return try db.write { db in
+            var updatedCount = 0
+            for (id, embedding) in embeddings {
+                if var photo = try Photo.fetchOne(db, key: id) {
+                    photo.embedding = embedding
+                    try photo.update(db)
+                    updatedCount += 1
+                }
+            }
+            return updatedCount
+        }
+    }
+
     /// Deletes photos from the database that are not in the provided set of IDs.
     /// - Parameter validIds: The set of photo IDs that should be kept.
     /// - Returns: The number of photos deleted.
