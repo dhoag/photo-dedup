@@ -1207,16 +1207,6 @@ struct DuplicateBrowserView: View {
 
     @ToolbarContentBuilder
     private var browserToolbarContent: some ToolbarContent {
-        ToolbarItem(placement: .navigation) {
-            Button {
-                appState?.journey.sidebarVisible.toggle()
-            } label: {
-                Image(systemName: "sidebar.left")
-            }
-            .keyboardShortcut("l", modifiers: .command)
-            .help("Toggle Sidebar (Cmd+L)")
-        }
-
         ToolbarItem(placement: .primaryAction) {
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) {
