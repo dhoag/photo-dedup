@@ -494,6 +494,37 @@ extension DatabaseManager {
         }
     }
 
+    /// Deletes duplicate groups matching a specific detection mode.
+    /// When mode is nil, deletes all groups (same as deleteAllDuplicateGroups).
+    /// - Parameter mode: The detection mode to filter by, or nil for all groups.
+    public func clearDuplicateGroups(mode: DetectionMode? = nil) throws {
+        guard let mode = mode else {
+            // No mode specified - delete all
+            try deleteAllDuplicateGroups()
+            return
+        }
+
+        let db = try writer()
+        try db.write { db in
+            // Find groups matching the mode
+            let groupIds = try Int64.fetchAll(db, sql: """
+                SELECT groupId FROM duplicate_groups WHERE mode = ?
+            """, arguments: [mode.rawValue])
+
+            guard !groupIds.isEmpty else { return }
+
+            // Delete members of these groups
+            try GroupMember
+                .filter(groupIds.contains(GroupMember.Columns.groupId))
+                .deleteAll(db)
+
+            // Delete the groups themselves
+            try DuplicateGroup
+                .filter(groupIds.contains(DuplicateGroup.Columns.groupId))
+                .deleteAll(db)
+        }
+    }
+
     /// Updates the keeper for a duplicate group.
     /// - Parameters:
     ///   - groupId: The group's ID.

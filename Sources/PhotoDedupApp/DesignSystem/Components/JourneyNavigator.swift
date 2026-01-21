@@ -13,7 +13,7 @@ struct JourneyNavigator: View {
 
     // MARK: - Constants
 
-    /// User-visible stages (excludes trustOffer which is modal)
+    /// User-visible stages in the navigation bar
     private let navigableStages: [JourneyStage] = [
         .welcome, .resultsSummary, .reviewing, .postRunSummary
     ]
@@ -51,11 +51,6 @@ struct JourneyNavigator: View {
             return stage == .welcome
         }
 
-        // Trust offer and dashboard map to reviewing
-        if currentStage == .trustOffer || currentStage == .trustDashboard {
-            return stage == .reviewing
-        }
-
         return currentStage == stage
     }
 
@@ -75,7 +70,7 @@ struct JourneyNavigator: View {
         case .welcome: return 0
         case .scanning: return 1
         case .resultsSummary: return 2
-        case .reviewing, .trustOffer, .trustDashboard: return 3
+        case .reviewing: return 3
         case .postRunSummary: return 4
         }
     }
@@ -141,20 +136,20 @@ struct JourneyStepButton: View {
 
     private var iconName: String {
         switch stage {
-        case .welcome: return "house"
+        case .welcome: return "magnifyingglass"
         case .scanning: return "magnifyingglass"
         case .resultsSummary: return "chart.bar"
-        case .reviewing, .trustOffer, .trustDashboard: return "photo.stack"
+        case .reviewing: return "photo.stack"
         case .postRunSummary: return "checkmark.circle"
         }
     }
 
     private var displayName: String {
         switch stage {
-        case .welcome: return "Home"
+        case .welcome: return "Scan"
         case .scanning: return "Scan"
         case .resultsSummary: return "Results"
-        case .reviewing, .trustOffer, .trustDashboard: return "Review"
+        case .reviewing: return "Review"
         case .postRunSummary: return "Complete"
         }
     }

@@ -36,8 +36,16 @@ struct WelcomeView: View {
                 Spacer()
                     .frame(height: PDTokens.Spacing.xl)
 
-                // Scan type selection
-                scanTypeSection(journey: journey)
+                // Scan type selection and similarity slider
+                VStack(spacing: PDTokens.Spacing.md) {
+                    scanTypeSection(journey: journey)
+
+                    // Similarity threshold slider (only when similar photos selected)
+                    if journey.scanTypes.contains(.similar) {
+                        similaritySliderSection(journey: journey)
+                    }
+                }
+                .fixedSize(horizontal: true, vertical: false)
 
                 Spacer()
 
@@ -147,6 +155,55 @@ struct WelcomeView: View {
                 .foregroundColor(PDTokens.Colors.textPrimary)
         }
         .toggleStyle(.checkbox)
+    }
+
+    // MARK: - Similarity Slider Section
+
+    @ViewBuilder
+    private func similaritySliderSection(journey: JourneyStateManager) -> some View {
+        @Bindable var journeyBinding = journey
+
+        VStack(alignment: .leading, spacing: PDTokens.Spacing.sm) {
+            HStack {
+                Text("Similarity Threshold")
+                    .font(PDTokens.Typography.bodyMedium)
+                    .foregroundColor(PDTokens.Colors.textPrimary)
+
+                Spacer()
+
+                Text("\(Int(journey.similarityThreshold * 100))%")
+                    .font(PDTokens.Typography.bodyMedium)
+                    .foregroundColor(PDTokens.Colors.accent)
+                    .monospacedDigit()
+            }
+
+            Slider(
+                value: $journeyBinding.similarityThreshold,
+                in: 0.80...0.99,
+                step: 0.01
+            )
+            .tint(PDTokens.Colors.accent)
+
+            HStack {
+                Text("80%")
+                    .font(PDTokens.Typography.meta)
+                    .foregroundColor(PDTokens.Colors.textTertiary)
+
+                Spacer()
+
+                Text("99%")
+                    .font(PDTokens.Typography.meta)
+                    .foregroundColor(PDTokens.Colors.textTertiary)
+            }
+
+            Text("Photos with similarity above this threshold will be grouped together.")
+                .font(PDTokens.Typography.meta)
+                .foregroundColor(PDTokens.Colors.textTertiary)
+                .padding(.top, PDTokens.Spacing.xs)
+        }
+        .padding(PDTokens.Spacing.lg)
+        .background(PDTokens.Colors.surface)
+        .clipShape(RoundedRectangle(cornerRadius: PDTokens.Radius.md))
     }
 
     // MARK: - Footer Section
@@ -578,12 +635,16 @@ struct ResultsSummaryView: View {
         let easyPhotoCount = easyGroups.reduce(0) { $0 + max(0, $1.photos.count - 1) }
         let similarGroupCount = similarGroups.count
 
+        // Calculate potential savings (sum of all deletable photo sizes)
+        let easySavings = easyGroups.reduce(Int64(0)) { $0 + $1.totalDeletionSize }
+        let similarSavings = similarGroups.reduce(Int64(0)) { $0 + $1.totalDeletionSize }
+
         HStack(spacing: PDTokens.Spacing.lg) {
             // Easy duplicates card
             StatCard(
                 title: "Easy duplicates",
                 value: formatCount(easyPhotoCount),
-                subtext: "Exact matches",
+                subtext: "Potential savings: \(formatBytes(easySavings))",
                 icon: "doc.on.doc",
                 ctaPrimary: {
                     appState.enterReview(category: .easy)
@@ -596,7 +657,7 @@ struct ResultsSummaryView: View {
             StatCard(
                 title: "Similar photos",
                 value: formatGroupCount(similarGroupCount),
-                subtext: "Visual matches",
+                subtext: "Potential savings: \(formatBytes(similarSavings))",
                 icon: "photo.stack",
                 ctaPrimary: {
                     appState.enterReview(category: .similar)
@@ -637,6 +698,11 @@ struct ResultsSummaryView: View {
         let formattedNumber = formatter.string(from: NSNumber(value: count)) ?? "\(count)"
         return "\(formattedNumber) groups"
     }
+
+    /// Formats bytes as a human-readable string (e.g., "1.5 GB").
+    private func formatBytes(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
 }
 
 // MARK: - DuplicateBrowserView
@@ -663,6 +729,9 @@ struct DuplicateBrowserView: View {
     /// Sidebar visibility
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
 
+    /// Zoom level for the compare canvas (0 = fit to view, positive = zoom in, negative = zoom out)
+    @State private var zoomLevel: Double = 0
+
     // MARK: - Computed Properties
 
     /// Whether sidebar is visible (bound to journey state)
@@ -673,6 +742,11 @@ struct DuplicateBrowserView: View {
     /// Whether inspector is visible (bound to journey state)
     private var inspectorVisible: Bool {
         appState?.journey.inspectorVisible ?? false
+    }
+
+    /// Zoom scale factor: at level 0 = 100%, each level changes by ~25%
+    private var zoomScale: CGFloat {
+        pow(1.25, zoomLevel)
     }
 
     /// Filtered groups based on category and search
@@ -715,43 +789,42 @@ struct DuplicateBrowserView: View {
         return viewModel.groups.first { $0.id == id }
     }
 
-    /// Left photo for comparison (first in group)
+    /// Photos to display in the compare canvas (up to 4 for groups < 5, otherwise 2)
+    private var displayPhotos: [PhotoInfo] {
+        guard let photos = selectedGroup?.photos else { return [] }
+        if photos.count < 5 {
+            return Array(photos.prefix(4))
+        } else {
+            return Array(photos.prefix(2))
+        }
+    }
+
+    /// Compare photo items for the canvas
+    private var comparePhotoItems: [ComparePhotoItem] {
+        displayPhotos.enumerated().map { index, photo in
+            ComparePhotoItem(
+                id: photo.id,
+                image: viewModel.thumbnail(for: photo.id),
+                metadata: PhotoMetadata(
+                    resolution: photo.resolution,
+                    fileSize: photo.photo.fileSize ?? 0,
+                    date: photo.photo.createdAt ?? Date()
+                ),
+                isKeeper: photo.isKeeper,
+                shortcutNumber: index + 1
+            )
+        }
+    }
+
+    /// Left photo for comparison (first in group) - kept for inspector compatibility
     private var leftPhoto: PhotoInfo? {
         selectedGroup?.photos.first
     }
 
-    /// Right photo for comparison (second in group)
+    /// Right photo for comparison (second in group) - kept for inspector compatibility
     private var rightPhoto: PhotoInfo? {
         guard let photos = selectedGroup?.photos, photos.count > 1 else { return nil }
         return photos[1]
-    }
-
-    /// Metadata for left photo
-    private var leftMetadata: PhotoMetadata? {
-        guard let photo = leftPhoto else { return nil }
-        return PhotoMetadata(
-            resolution: photo.resolution,
-            fileSize: photo.photo.fileSize ?? 0,
-            date: photo.photo.createdAt ?? Date()
-        )
-    }
-
-    /// Metadata for right photo
-    private var rightMetadata: PhotoMetadata? {
-        guard let photo = rightPhoto else { return nil }
-        return PhotoMetadata(
-            resolution: photo.resolution,
-            fileSize: photo.photo.fileSize ?? 0,
-            date: photo.photo.createdAt ?? Date()
-        )
-    }
-
-    /// Recommendation side based on keeper
-    private var recommendationSide: RecommendationSide? {
-        guard let left = leftPhoto, let right = rightPhoto else { return nil }
-        if left.isKeeper { return .left }
-        if right.isKeeper { return .right }
-        return nil
     }
 
     /// Inspector sections for "Why this recommendation?"
@@ -759,6 +832,25 @@ struct DuplicateBrowserView: View {
         guard let group = selectedGroup else { return [] }
 
         var sections: [InspectorSection] = []
+
+        // Match type info (show similarity score for visual matches)
+        if group.group.mode == .full, let similarity = group.group.similarity {
+            let percentage = Int(similarity * 100)
+            sections.append(.keyValues(
+                id: "match",
+                title: "Match Type",
+                pairs: [
+                    ("Type", "Visual Similarity"),
+                    ("Similarity Score", "\(percentage)%")
+                ]
+            ))
+        } else if group.group.mode == .exact {
+            sections.append(.keyValues(
+                id: "match",
+                title: "Match Type",
+                pairs: [("Type", "Exact Duplicate")]
+            ))
+        }
 
         // Quality factors
         var qualityFactors: [String] = []
@@ -863,11 +955,19 @@ struct DuplicateBrowserView: View {
             return .handled
         }
         .onKeyPress("1") {
-            keepLeft()
+            keepPhoto(at: 0)
             return .handled
         }
         .onKeyPress("2") {
-            keepRight()
+            keepPhoto(at: 1)
+            return .handled
+        }
+        .onKeyPress("3") {
+            keepPhoto(at: 2)
+            return .handled
+        }
+        .onKeyPress("4") {
+            keepPhoto(at: 3)
             return .handled
         }
         .onKeyPress("s") {
@@ -878,11 +978,45 @@ struct DuplicateBrowserView: View {
             launchQuickLook()
             return .handled
         }
+        .onKeyPress("=") {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                zoomLevel = min(3, zoomLevel + 0.5)
+            }
+            return .handled
+        }
+        .onKeyPress("-") {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                zoomLevel = max(-2, zoomLevel - 0.5)
+            }
+            return .handled
+        }
+        .onKeyPress("0") {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                zoomLevel = 0
+            }
+            return .handled
+        }
         .task {
             await viewModel.loadGroups()
+            // Select first group from filtered list based on category
+            if let category = appState?.journey.currentCategory {
+                let filtered = viewModel.groups.filter { group in
+                    switch category {
+                    case .easy: return group.group.mode == .exact
+                    case .similar: return group.group.mode == .full
+                    }
+                }
+                if let first = filtered.first {
+                    viewModel.selectGroup(first.id)
+                }
+            }
         }
         .onChange(of: sidebarVisible) { _, newValue in
             columnVisibility = newValue ? .all : .detailOnly
+        }
+        .onChange(of: viewModel.selectedGroupId) { _, _ in
+            // Reset zoom when switching groups
+            zoomLevel = 0
         }
         .alert("Error", isPresented: $viewModel.showErrorAlert) {
             Button("OK") { viewModel.clearError() }
@@ -984,11 +1118,34 @@ struct DuplicateBrowserView: View {
                 Divider()
                     .background(PDTokens.Colors.divider)
 
-                // Compare canvas
-                browserCompareCanvasSection
-                    .padding(PDTokens.Spacing.lg)
+                // Scrollable and zoomable compare canvas
+                GeometryReader { geometry in
+                    let baseWidth = geometry.size.width - 2 * PDTokens.Spacing.lg
+                    let baseHeight = geometry.size.height - 2 * PDTokens.Spacing.lg
+                    let scaledWidth = max(1, baseWidth * zoomScale)
+                    let scaledHeight = max(1, baseHeight * zoomScale)
 
-                Spacer()
+                    ZStack(alignment: .bottomTrailing) {
+                        ScrollView([.horizontal, .vertical], showsIndicators: true) {
+                            browserCompareCanvasSection
+                                .frame(width: max(1, baseWidth), height: max(1, baseHeight))
+                                .scaleEffect(zoomScale, anchor: .topLeading)
+                                .frame(width: scaledWidth, height: scaledHeight, alignment: .topLeading)
+                                .padding(PDTokens.Spacing.lg)
+                        }
+                        .gesture(
+                            MagnifyGesture()
+                                .onChanged { value in
+                                    let delta = log(value.magnification) / log(1.25)
+                                    zoomLevel = max(-2, min(3, delta))
+                                }
+                        )
+
+                        // Zoom level overlay
+                        zoomOverlay
+                            .padding(PDTokens.Spacing.md)
+                    }
+                }
 
                 // Decision bar
                 browserDecisionBar
@@ -1072,14 +1229,70 @@ struct DuplicateBrowserView: View {
 
     @ViewBuilder
     private var browserCompareCanvasSection: some View {
-        CompareCanvas(
-            leftImage: leftPhoto.flatMap { viewModel.thumbnail(for: $0.id) },
-            rightImage: rightPhoto.flatMap { viewModel.thumbnail(for: $0.id) },
-            recommendation: recommendationSide,
-            metaLeft: leftMetadata,
-            metaRight: rightMetadata
-        )
-        .frame(maxHeight: 500)
+        CompareCanvas(photos: comparePhotoItems)
+    }
+
+    // MARK: - Zoom Overlay
+
+    @ViewBuilder
+    private var zoomOverlay: some View {
+        HStack(spacing: PDTokens.Spacing.sm) {
+            // Zoom out button
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    zoomLevel = max(-2, zoomLevel - 0.5)
+                }
+            } label: {
+                Image(systemName: "minus.magnifyingglass")
+                    .font(.system(size: 14))
+            }
+            .buttonStyle(.plain)
+            .disabled(zoomLevel <= -2)
+
+            // Zoom level display
+            Text(zoomLevelText)
+                .font(PDTokens.Typography.metaMedium)
+                .monospacedDigit()
+                .frame(minWidth: 50)
+
+            // Zoom in button
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    zoomLevel = min(3, zoomLevel + 0.5)
+                }
+            } label: {
+                Image(systemName: "plus.magnifyingglass")
+                    .font(.system(size: 14))
+            }
+            .buttonStyle(.plain)
+            .disabled(zoomLevel >= 3)
+
+            // Reset button (only show if not at default)
+            if zoomLevel != 0 {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        zoomLevel = 0
+                    }
+                } label: {
+                    Image(systemName: "arrow.counterclockwise")
+                        .font(.system(size: 12))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, PDTokens.Spacing.sm)
+        .padding(.vertical, PDTokens.Spacing.xs)
+        .background(Color.black.opacity(0.6))
+        .foregroundStyle(.white)
+        .clipShape(Capsule())
+    }
+
+    /// Formatted zoom level text (relative to fit-to-view)
+    private var zoomLevelText: String {
+        // Show percentage relative to fit-to-view (zoom level 0 = 100%)
+        let relativeScale = pow(1.25, zoomLevel)
+        let percentage = Int(relativeScale * 100)
+        return "\(percentage)%"
     }
 
     // MARK: - Decision Bar
@@ -1089,45 +1302,27 @@ struct DuplicateBrowserView: View {
         HStack(spacing: PDTokens.Spacing.md) {
             Spacer()
 
-            // Keep Left button
-            Button {
-                keepLeft()
-            } label: {
-                HStack(spacing: PDTokens.Spacing.sm) {
-                    Text("Keep Left")
-                        .font(PDTokens.Typography.bodyMedium)
+            // Dynamic Keep buttons based on number of photos
+            ForEach(Array(displayPhotos.enumerated()), id: \.offset) { index, _ in
+                Button {
+                    keepPhoto(at: index)
+                } label: {
+                    HStack(spacing: PDTokens.Spacing.sm) {
+                        Text("Keep \(index + 1)")
+                            .font(PDTokens.Typography.bodyMedium)
 
-                    Text("1")
-                        .font(PDTokens.Typography.meta)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.white.opacity(0.2))
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                        Text("\(index + 1)")
+                            .font(PDTokens.Typography.meta)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(index == 0 ? Color.white.opacity(0.2) : PDTokens.Colors.divider)
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                    }
+                    .padding(.horizontal, PDTokens.Spacing.lg)
+                    .padding(.vertical, PDTokens.Spacing.sm)
                 }
-                .padding(.horizontal, PDTokens.Spacing.lg)
-                .padding(.vertical, PDTokens.Spacing.sm)
+                .modifier(KeepButtonStyle(isPrimary: index == 0))
             }
-            .pdPrimary()
-
-            // Keep Right button
-            Button {
-                keepRight()
-            } label: {
-                HStack(spacing: PDTokens.Spacing.sm) {
-                    Text("Keep Right")
-                        .font(PDTokens.Typography.bodyMedium)
-
-                    Text("2")
-                        .font(PDTokens.Typography.meta)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.white.opacity(0.2))
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
-                }
-                .padding(.horizontal, PDTokens.Spacing.lg)
-                .padding(.vertical, PDTokens.Spacing.sm)
-            }
-            .pdSecondary()
 
             // Skip button
             Button {
@@ -1151,31 +1346,18 @@ struct DuplicateBrowserView: View {
 
             Spacer()
 
-            // Clean button - behavior depends on Trust Mode
+            // Clean button - always cleans all reviewed groups
             Button {
-                let result: DuplicatesViewModel.CleanupResult
-                if appState?.journey.trustModeEnabled == true {
-                    // Trust mode: clean all reviewed groups (or current if none reviewed)
-                    result = viewModel.cleanAllReviewedGroups()
-                } else {
-                    // Normal mode: clean current group only
-                    result = viewModel.cleanCurrentGroup()
-                }
+                let result = viewModel.cleanAllReviewedGroups()
                 // If all groups are cleaned, navigate to post-run summary
                 if result.wasLastGroup {
                     appState?.journey.transition(to: .postRunSummary)
                 }
             } label: {
-                Group {
-                    if appState?.journey.trustModeEnabled == true {
-                        Text("Clean \(viewModel.reviewedCount) (\(viewModel.formattedDeletionSize))")
-                    } else {
-                        Text("Clean")
-                    }
-                }
-                .font(PDTokens.Typography.bodyMedium)
-                .padding(.horizontal, PDTokens.Spacing.lg)
-                .padding(.vertical, PDTokens.Spacing.sm)
+                Text("Clean \(viewModel.reviewedCount) (\(viewModel.formattedDeletionSize))")
+                    .font(PDTokens.Typography.bodyMedium)
+                    .padding(.horizontal, PDTokens.Spacing.lg)
+                    .padding(.vertical, PDTokens.Spacing.sm)
             }
             .pdPrimary()
             // Never disabled - always able to clean current selection
@@ -1222,17 +1404,11 @@ struct DuplicateBrowserView: View {
 
     // MARK: - Actions
 
-    private func keepLeft() {
-        guard let leftPhoto = leftPhoto else { return }
-        viewModel.swapKeeper(to: leftPhoto.id)
-        appState?.recordReview(acceptedRecommendation: recommendationSide == .left)
-        viewModel.confirmGroup()
-    }
-
-    private func keepRight() {
-        guard let rightPhoto = rightPhoto else { return }
-        viewModel.swapKeeper(to: rightPhoto.id)
-        appState?.recordReview(acceptedRecommendation: recommendationSide == .right)
+    /// Keeps the photo at the given index (0-based)
+    private func keepPhoto(at index: Int) {
+        guard index < displayPhotos.count else { return }
+        let photo = displayPhotos[index]
+        viewModel.swapKeeper(to: photo.id)
         viewModel.confirmGroup()
     }
 
@@ -1345,166 +1521,22 @@ private struct BrowserGroupRow: View {
     }
 }
 
-// Note: TrustDashboardView has been moved to TrustDashboardView.swift
-// Note: PostRunSummaryView has been moved to PostRunSummaryView.swift
+// MARK: - Keep Button Style
 
-// MARK: - TrustOfferView
+/// View modifier to apply primary or secondary button style for Keep buttons
+private struct KeepButtonStyle: ViewModifier {
+    let isPrimary: Bool
 
-/// Trust Mode offer sheet - Invitation to enable Trust Mode.
-/// Stage 4: Ask, don't push. Modal sheet presented when user shows engagement.
-struct TrustOfferView: View {
-
-    // MARK: - Environment
-
-    @Environment(AppState.self) private var appState: AppState?
-    @Environment(\.dismiss) private var dismiss
-
-    // MARK: - Body
-
-    var body: some View {
-        VStack(spacing: 0) {
-            // Top spacing
-            Spacer()
-                .frame(height: PDTokens.Spacing.xl)
-
-            // Icon
-            trustOfferIcon
-
-            Spacer()
-                .frame(height: PDTokens.Spacing.lg)
-
-            // Title
-            trustOfferTitle
-
-            Spacer()
-                .frame(height: PDTokens.Spacing.md)
-
-            // Body text
-            trustOfferBodyText
-
-            Spacer()
-                .frame(height: PDTokens.Spacing.xl)
-
-            // Safety bullets
-            trustOfferSafetyBullets
-
-            Spacer()
-
-            // Action buttons
-            trustOfferButtons
-
-            Spacer()
-                .frame(height: PDTokens.Spacing.xl)
-        }
-        .padding(.horizontal, PDTokens.Spacing.xl)
-        .frame(width: 500, height: 400)
-        .background(PDTokens.Colors.background)
-    }
-
-    // MARK: - Icon
-
-    @ViewBuilder
-    private var trustOfferIcon: some View {
-        ZStack {
-            Circle()
-                .fill(PDTokens.Colors.accent.opacity(0.15))
-                .frame(width: 80, height: 80)
-
-            Image(systemName: "bolt.shield.fill")
-                .font(.system(size: 36))
-                .foregroundColor(PDTokens.Colors.accent)
-        }
-    }
-
-    // MARK: - Title
-
-    @ViewBuilder
-    private var trustOfferTitle: some View {
-        Text("Want to speed things up next time?")
-            .font(PDTokens.Typography.title)
-            .foregroundColor(PDTokens.Colors.textPrimary)
-            .multilineTextAlignment(.center)
-    }
-
-    // MARK: - Body Text
-
-    @ViewBuilder
-    private var trustOfferBodyText: some View {
-        VStack(spacing: PDTokens.Spacing.sm) {
-            Text("Trust Mode can automatically remove exact duplicates and apply the same choices you've made.")
-                .font(PDTokens.Typography.body)
-                .foregroundColor(PDTokens.Colors.textSecondary)
-                .multilineTextAlignment(.center)
-
-            Text("You can review or undo at any time.")
-                .font(PDTokens.Typography.body)
-                .foregroundColor(PDTokens.Colors.textSecondary)
-                .multilineTextAlignment(.center)
-        }
-        .padding(.horizontal, PDTokens.Spacing.md)
-    }
-
-    // MARK: - Safety Bullets
-
-    @ViewBuilder
-    private var trustOfferSafetyBullets: some View {
-        VStack(alignment: .leading, spacing: PDTokens.Spacing.sm) {
-            trustOfferSafetyRow("Removes exact duplicates")
-            trustOfferSafetyRow("Keeps the best photo")
-            trustOfferSafetyRow("Review or undo anytime")
-        }
-        .padding(PDTokens.Spacing.lg)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PDTokens.Colors.surface)
-        .clipShape(RoundedRectangle(cornerRadius: PDTokens.Radius.md))
-    }
-
-    @ViewBuilder
-    private func trustOfferSafetyRow(_ text: String) -> some View {
-        HStack(spacing: PDTokens.Spacing.sm) {
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 18))
-                .foregroundColor(PDTokens.Colors.successMuted)
-
-            Text(text)
-                .font(PDTokens.Typography.body)
-                .foregroundColor(PDTokens.Colors.textPrimary)
-        }
-    }
-
-    // MARK: - Action Buttons
-
-    @ViewBuilder
-    private var trustOfferButtons: some View {
-        HStack(spacing: PDTokens.Spacing.md) {
-            // Not Now button (secondary)
-            Button {
-                appState?.dismissTrustOffer()
-                dismiss()
-            } label: {
-                Text("Not Now")
-                    .font(PDTokens.Typography.bodyMedium)
-                    .foregroundColor(PDTokens.Colors.textSecondary)
-                    .padding(.horizontal, PDTokens.Spacing.lg)
-                    .padding(.vertical, PDTokens.Spacing.sm)
-            }
-            .pdSecondary()
-
-            // Enable Trust Mode button (primary)
-            Button {
-                appState?.acceptTrustMode()
-                dismiss()
-            } label: {
-                Text("Enable Trust Mode")
-                    .font(PDTokens.Typography.bodyMedium)
-                    .foregroundColor(.white)
-                    .padding(.horizontal, PDTokens.Spacing.lg)
-                    .padding(.vertical, PDTokens.Spacing.sm)
-            }
-            .pdPrimary()
+    func body(content: Content) -> some View {
+        if isPrimary {
+            content.pdPrimary()
+        } else {
+            content.pdSecondary()
         }
     }
 }
+
+// Note: PostRunSummaryView has been moved to PostRunSummaryView.swift
 
 // MARK: - Previews
 
@@ -1528,9 +1560,4 @@ struct TrustOfferView: View {
         .environment(AppState())
 }
 
-// Note: Trust Dashboard and Post Run Summary previews are in their respective files
-
-#Preview("Trust Offer") {
-    TrustOfferView()
-        .environment(AppState())
-}
+// Note: Post Run Summary preview is in PostRunSummaryView.swift

@@ -13,14 +13,6 @@ struct RootView: View {
     /// The unified application state
     @State private var appState = AppState()
 
-    /// Binding for the Trust Mode offer sheet
-    private var showTrustOfferSheet: Binding<Bool> {
-        Binding(
-            get: { appState.journey.showTrustOfferSheet },
-            set: { appState.journey.showTrustOfferSheet = $0 }
-        )
-    }
-
     var body: some View {
         Group {
             switch appState.currentStage {
@@ -33,11 +25,8 @@ struct RootView: View {
             case .resultsSummary:
                 ResultsSummaryView()
 
-            case .reviewing, .trustOffer:
+            case .reviewing:
                 DuplicateBrowserView()
-
-            case .trustDashboard:
-                TrustDashboardView()
 
             case .postRunSummary:
                 PostRunSummaryView()
@@ -51,10 +40,6 @@ struct RootView: View {
                 JourneyNavigator()
                     .environment(appState)
             }
-        }
-        .sheet(isPresented: showTrustOfferSheet) {
-            TrustOfferView()
-                .environment(appState)
         }
         .task {
             // Check for existing database data on launch to enable navigation

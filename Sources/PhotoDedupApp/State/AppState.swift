@@ -280,11 +280,6 @@ final class AppState {
         journey.currentStage
     }
 
-    /// Whether Trust Mode is enabled
-    var trustModeEnabled: Bool {
-        journey.trustModeEnabled
-    }
-
     /// Whether a scan is in progress
     var isScanning: Bool {
         scanState.isScanning
@@ -331,22 +326,6 @@ final class AppState {
     func enterReview(category: DuplicateCategory) {
         journey.currentCategory = category
         journey.transition(to: .reviewing)
-    }
-
-    /// Records a review decision and checks for Trust Mode eligibility.
-    func recordReview(acceptedRecommendation: Bool) {
-        journey.recordReview(acceptedRecommendation: acceptedRecommendation)
-    }
-
-    /// Enables Trust Mode after user accepts the offer.
-    func acceptTrustMode() {
-        journey.enableTrustMode()
-        journey.transition(to: .trustDashboard)
-    }
-
-    /// Dismisses the Trust Mode offer.
-    func dismissTrustOffer() {
-        journey.dismissTrustOffer()
     }
 
     /// Completes a cleanup run and shows summary.
@@ -420,15 +399,6 @@ final class AppState {
                 journey.currentCategory = .easy
             }
             journey.transition(to: .reviewing)
-
-        case .trustOffer:
-            // trustOffer is shown as a modal, not navigable directly
-            break
-
-        case .trustDashboard:
-            if journey.trustModeEnabled {
-                journey.transition(to: .trustDashboard)
-            }
 
         case .postRunSummary:
             // Skip ahead to apply all pending decisions

@@ -36,48 +36,52 @@ struct PhotoMetadata: Equatable {
     }
 }
 
+// MARK: - ComparePhotoItem
+
+/// A single photo item for the comparison canvas.
+struct ComparePhotoItem: Identifiable, Equatable {
+    let id: String
+    let image: NSImage?
+    let metadata: PhotoMetadata?
+    let isKeeper: Bool
+    /// Keyboard shortcut number (1-4)
+    let shortcutNumber: Int
+}
+
 // MARK: - CompareCanvas
 
-/// A side-by-side photo comparison component.
+/// A photo comparison component that displays 2-4 photos.
 ///
-/// Displays two photos with metadata and recommendation badges.
-/// Selection is handled by a separate decision bar.
+/// Displays photos with metadata and recommendation badges.
+/// - 2 photos: side-by-side layout
+/// - 3-4 photos: 2x2 grid layout
 ///
 /// Example:
 /// ```swift
-/// CompareCanvas(
-///     leftImage: image1,
-///     rightImage: image2,
-///     recommendation: .left,
-///     metaLeft: metadata1,
-///     metaRight: metadata2
-/// )
+/// CompareCanvas(photos: [
+///     ComparePhotoItem(id: "1", image: img1, metadata: meta1, isKeeper: true, shortcutNumber: 1),
+///     ComparePhotoItem(id: "2", image: img2, metadata: meta2, isKeeper: false, shortcutNumber: 2)
+/// ])
 /// ```
 struct CompareCanvas: View {
 
     // MARK: - Properties
 
-    /// The left image to display.
-    let leftImage: NSImage?
-
-    /// The right image to display.
-    let rightImage: NSImage?
-
-    /// Which side is recommended (if any).
-    let recommendation: RecommendationSide?
-
-    /// Metadata for the left photo.
-    let metaLeft: PhotoMetadata?
-
-    /// Metadata for the right photo.
-    let metaRight: PhotoMetadata?
+    /// Photos to display (2-4 items)
+    let photos: [ComparePhotoItem]
 
     // MARK: - State
 
-    @State private var hoveredSide: RecommendationSide?
+    @State private var hoveredPhotoId: String?
 
     // MARK: - Initialization
 
+    /// Creates a CompareCanvas with an array of photos.
+    init(photos: [ComparePhotoItem]) {
+        self.photos = photos
+    }
+
+    /// Legacy initializer for backward compatibility (2 photos only).
     init(
         leftImage: NSImage? = nil,
         rightImage: NSImage? = nil,
@@ -85,70 +89,111 @@ struct CompareCanvas: View {
         metaLeft: PhotoMetadata? = nil,
         metaRight: PhotoMetadata? = nil
     ) {
-        self.leftImage = leftImage
-        self.rightImage = rightImage
-        self.recommendation = recommendation
-        self.metaLeft = metaLeft
-        self.metaRight = metaRight
+        self.photos = [
+            ComparePhotoItem(
+                id: "left",
+                image: leftImage,
+                metadata: metaLeft,
+                isKeeper: recommendation == .left,
+                shortcutNumber: 1
+            ),
+            ComparePhotoItem(
+                id: "right",
+                image: rightImage,
+                metadata: metaRight,
+                isKeeper: recommendation == .right,
+                shortcutNumber: 2
+            )
+        ]
     }
 
     // MARK: - Body
 
     var body: some View {
-        HStack(spacing: DesignTokens.Spacing.md) {
-            // Left photo
-            photoPanel(
-                image: leftImage,
-                metadata: metaLeft,
-                isRecommended: recommendation == .left,
-                side: .left
-            )
-
-            // Divider
-            Rectangle()
-                .fill(DesignTokens.Colors.divider)
-                .frame(width: 1)
-
-            // Right photo
-            photoPanel(
-                image: rightImage,
-                metadata: metaRight,
-                isRecommended: recommendation == .right,
-                side: .right
-            )
+        Group {
+            if photos.count <= 2 {
+                // Side-by-side layout for 2 photos
+                twoPhotoLayout
+            } else {
+                // 2x2 grid for 3-4 photos
+                gridLayout
+            }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(DesignTokens.Spacing.md)
         .background(DesignTokens.Colors.surface)
         .clipShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.lg))
     }
 
+    // MARK: - Two Photo Layout
+
+    @ViewBuilder
+    private var twoPhotoLayout: some View {
+        HStack(spacing: DesignTokens.Spacing.md) {
+            if let first = photos.first {
+                photoPanel(photo: first)
+            }
+
+            Rectangle()
+                .fill(DesignTokens.Colors.divider)
+                .frame(width: 1)
+
+            if photos.count > 1 {
+                photoPanel(photo: photos[1])
+            }
+        }
+    }
+
+    // MARK: - Grid Layout
+
+    @ViewBuilder
+    private var gridLayout: some View {
+        let columns = [
+            GridItem(.flexible(), spacing: DesignTokens.Spacing.md),
+            GridItem(.flexible(), spacing: DesignTokens.Spacing.md)
+        ]
+
+        LazyVGrid(columns: columns, spacing: DesignTokens.Spacing.md) {
+            ForEach(photos) { photo in
+                photoPanel(photo: photo)
+            }
+        }
+    }
+
     // MARK: - Photo Panel
 
     @ViewBuilder
-    private func photoPanel(
-        image: NSImage?,
-        metadata: PhotoMetadata?,
-        isRecommended: Bool,
-        side: RecommendationSide
-    ) -> some View {
-        let isHovered = hoveredSide == side
+    private func photoPanel(photo: ComparePhotoItem) -> some View {
+        let isHovered = hoveredPhotoId == photo.id
 
         VStack(spacing: DesignTokens.Spacing.sm) {
             // Image container
-            ZStack(alignment: .topTrailing) {
+            ZStack {
                 // Image
-                imageView(image: image)
+                imageView(image: photo.image)
 
-                // Recommendation badge
-                if isRecommended {
-                    recommendationBadge
+                // Overlays
+                VStack {
+                    HStack {
+                        // Shortcut badge (top-left)
+                        shortcutBadge(number: photo.shortcutNumber)
+
+                        Spacer()
+
+                        // Recommendation badge (top-right)
+                        if photo.isKeeper {
+                            recommendationBadge
+                        }
+                    }
+                    Spacer()
                 }
+                .padding(DesignTokens.Spacing.sm)
             }
             .clipShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.sm))
             .overlay(
                 RoundedRectangle(cornerRadius: DesignTokens.Radius.sm)
                     .stroke(
-                        isRecommended
+                        photo.isKeeper
                             ? DesignTokens.Colors.successMuted
                             : (isHovered ? DesignTokens.Colors.accent : Color.clear),
                         lineWidth: 2
@@ -156,14 +201,14 @@ struct CompareCanvas: View {
             )
 
             // Metadata section
-            if let metadata = metadata {
+            if let metadata = photo.metadata {
                 metadataView(metadata: metadata)
             }
         }
         .frame(maxWidth: .infinity)
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.15)) {
-                hoveredSide = hovering ? side : nil
+                hoveredPhotoId = hovering ? photo.id : nil
             }
         }
     }
@@ -182,11 +227,28 @@ struct CompareCanvas: View {
                 .fill(DesignTokens.Colors.surfaceAlt)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(
-                    Image(systemName: "photo")
-                        .font(.system(size: 48))
-                        .foregroundStyle(DesignTokens.Colors.textTertiary)
+                    VStack(spacing: DesignTokens.Spacing.sm) {
+                        ProgressView()
+                            .scaleEffect(1.5)
+                            .progressViewStyle(.circular)
+                        Text("Loading...")
+                            .font(DesignTokens.Typography.meta)
+                            .foregroundStyle(DesignTokens.Colors.textTertiary)
+                    }
                 )
         }
+    }
+
+    // MARK: - Shortcut Badge
+
+    @ViewBuilder
+    private func shortcutBadge(number: Int) -> some View {
+        Text("\(number)")
+            .font(DesignTokens.Typography.metaMedium)
+            .frame(width: 24, height: 24)
+            .background(Color.black.opacity(0.6))
+            .foregroundStyle(.white)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
     }
 
     // MARK: - Recommendation Badge
@@ -205,7 +267,6 @@ struct CompareCanvas: View {
         .background(DesignTokens.Colors.successMuted)
         .foregroundStyle(.white)
         .clipShape(Capsule())
-        .padding(DesignTokens.Spacing.sm)
     }
 
     // MARK: - Metadata View
@@ -241,7 +302,7 @@ struct CompareCanvas: View {
 
 // MARK: - Preview
 
-#Preview("CompareCanvas") {
+#Preview("CompareCanvas - 2 Photos") {
     CompareCanvas(
         leftImage: nil,
         rightImage: nil,
@@ -262,23 +323,38 @@ struct CompareCanvas: View {
     .background(DesignTokens.Colors.background)
 }
 
-#Preview("CompareCanvas - No Recommendation") {
-    CompareCanvas(
-        leftImage: nil,
-        rightImage: nil,
-        recommendation: nil,
-        metaLeft: PhotoMetadata(
-            resolution: "4032 x 3024",
-            fileSize: 4_500_000,
-            date: Date()
+#Preview("CompareCanvas - 4 Photos Grid") {
+    CompareCanvas(photos: [
+        ComparePhotoItem(
+            id: "1",
+            image: nil,
+            metadata: PhotoMetadata(resolution: "4032 x 3024", fileSize: 4_500_000, date: Date()),
+            isKeeper: true,
+            shortcutNumber: 1
         ),
-        metaRight: PhotoMetadata(
-            resolution: "4032 x 3024",
-            fileSize: 4_600_000,
-            date: Date()
+        ComparePhotoItem(
+            id: "2",
+            image: nil,
+            metadata: PhotoMetadata(resolution: "3024 x 3024", fileSize: 2_100_000, date: Date()),
+            isKeeper: false,
+            shortcutNumber: 2
+        ),
+        ComparePhotoItem(
+            id: "3",
+            image: nil,
+            metadata: PhotoMetadata(resolution: "2048 x 1536", fileSize: 1_800_000, date: Date()),
+            isKeeper: false,
+            shortcutNumber: 3
+        ),
+        ComparePhotoItem(
+            id: "4",
+            image: nil,
+            metadata: PhotoMetadata(resolution: "1920 x 1080", fileSize: 1_200_000, date: Date()),
+            isKeeper: false,
+            shortcutNumber: 4
         )
-    )
-    .frame(width: 800, height: 500)
+    ])
+    .frame(width: 800, height: 600)
     .padding()
     .background(DesignTokens.Colors.background)
 }

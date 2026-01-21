@@ -691,9 +691,10 @@ public final class DuplicateFinder: @unchecked Sendable {
             }
         }
 
-        // Step 8: Clear old groups and save new results
+        // Step 8: Clear old groups for this mode and save new results
+        // This preserves results from other scan modes
         logger.info("Saving results to database")
-        try database.deleteAllDuplicateGroups()
+        try database.clearDuplicateGroups(mode: mode)
 
         if !allGroups.isEmpty {
             try database.saveDuplicateGroups(allGroups)
