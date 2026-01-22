@@ -801,6 +801,9 @@ struct DuplicateBrowserView: View {
     /// Photo ID to show in full-screen overlay (nil = no overlay)
     @State private var overlayPhotoId: String?
 
+    /// Scroll offset for photo navigation in groups with 5+ photos (normalized 0.0 to 1.0)
+    @State private var photoScrollOffset: CGFloat = 0
+
     // MARK: - Computed Properties
 
     /// Whether sidebar is visible (bound to journey state)
@@ -816,6 +819,14 @@ struct DuplicateBrowserView: View {
     /// Zoom scale factor: at level 0 = 100%, each level changes by ~25%
     private var zoomScale: CGFloat {
         pow(1.25, zoomLevel)
+    }
+
+    /// Reset scroll offset when group changes
+    private func resetPhotoScroll() {
+        photoScrollOffset = 0
+        accumulatedOffset = .zero
+        dragOffset = .zero
+        zoomLevel = 0
     }
 
     /// Filtered groups based on category and search
@@ -858,19 +869,56 @@ struct DuplicateBrowserView: View {
         return viewModel.groups.first { $0.id == id }
     }
 
-    /// Photos to display in the compare canvas (up to 4 for groups < 5, otherwise 2)
+    /// Photos to display in the compare canvas
     private var displayPhotos: [PhotoInfo] {
         guard let photos = selectedGroup?.photos else { return [] }
         if photos.count < 5 {
             return Array(photos.prefix(4))
         } else {
-            return Array(photos.prefix(2))
+            // For 5+ photos, use scroll offset to determine visible window
+            let maxStartIndex = photos.count - 2
+            let startIndex = Int(round(photoScrollOffset * CGFloat(maxStartIndex)))
+            let clampedStart = max(0, min(maxStartIndex, startIndex))
+            return Array(photos[clampedStart..<(clampedStart + 2)])
         }
+    }
+
+    /// Start index of currently visible photos (for 5+ photo groups)
+    private var visiblePhotoStartIndex: Int {
+        guard let photos = selectedGroup?.photos, photos.count >= 5 else { return 0 }
+        let maxStartIndex = photos.count - 2
+        return Int(round(photoScrollOffset * CGFloat(maxStartIndex)))
     }
 
     /// Compare photo items for the canvas
     private var comparePhotoItems: [ComparePhotoItem] {
         displayPhotos.enumerated().map { index, photo in
+            ComparePhotoItem(
+                id: photo.id,
+                image: viewModel.thumbnail(for: photo.id),
+                metadata: PhotoMetadata(
+                    resolution: photo.resolution,
+                    fileSize: photo.photo.fileSize ?? 0,
+                    date: photo.photo.createdAt ?? Date()
+                ),
+                isKeeper: photo.isKeeper,
+                shortcutNumber: index + 1
+            )
+        }
+    }
+
+    /// All thumbnails for the photo strip (for groups with 5+ photos)
+    private var stripThumbnails: [(id: String, image: NSImage?)] {
+        guard let photos = selectedGroup?.photos else { return [] }
+        return photos.map { photo in
+            (id: photo.id, image: viewModel.thumbnail(for: photo.id))
+        }
+    }
+
+    /// All photo items for scrollable canvas (used for groups with 5+ photos)
+    private var allComparePhotoItems: [ComparePhotoItem] {
+        guard let photos = selectedGroup?.photos else { return [] }
+        return photos.enumerated().map { index, photo in
             ComparePhotoItem(
                 id: photo.id,
                 image: viewModel.thumbnail(for: photo.id),
@@ -1089,10 +1137,8 @@ struct DuplicateBrowserView: View {
             columnVisibility = newValue ? .all : .detailOnly
         }
         .onChange(of: viewModel.selectedGroupId) { _, _ in
-            // Reset zoom and pan when switching groups
-            zoomLevel = 0
-            accumulatedOffset = .zero
-            dragOffset = .zero
+            // Reset zoom, pan, and photo scroll when switching groups
+            resetPhotoScroll()
         }
         .alert("Error", isPresented: $viewModel.showErrorAlert) {
             Button("OK") { viewModel.clearError() }
@@ -1286,7 +1332,8 @@ struct DuplicateBrowserView: View {
 
     @ViewBuilder
     private func browserGroupHeader(_ group: GroupInfo) -> some View {
-        HStack {
+        HStack(spacing: PDTokens.Spacing.md) {
+            // Left: Group info
             VStack(alignment: .leading, spacing: PDTokens.Spacing.xs / 2) {
                 Text("Group \(group.id)")
                     .font(PDTokens.Typography.section)
@@ -1321,9 +1368,25 @@ struct DuplicateBrowserView: View {
                 }
             }
 
-            Spacer()
+            // Center: Photo strip (only for groups with 5+ photos)
+            if group.photos.count >= 5 {
+                Spacer()
 
-            // Progress indicator
+                PhotoStripWidget(
+                    thumbnails: stripThumbnails,
+                    scrollOffset: $photoScrollOffset,
+                    visibleCount: 2,
+                    thumbnailSize: 36,
+                    spacing: 4
+                )
+                .frame(maxWidth: 300) // Constrain max width
+
+                Spacer()
+            } else {
+                Spacer()
+            }
+
+            // Right: Progress indicator
             Text("\(viewModel.reviewedCount)/\(viewModel.totalGroups) reviewed")
                 .font(PDTokens.Typography.meta)
                 .foregroundColor(PDTokens.Colors.textTertiary)
@@ -1336,12 +1399,24 @@ struct DuplicateBrowserView: View {
 
     @ViewBuilder
     private var browserCompareCanvasSection: some View {
-        CompareCanvas(
-            photos: comparePhotoItems,
-            onDoubleTap: { photoId in
-                overlayPhotoId = photoId
-            }
-        )
+        if let group = selectedGroup, group.photos.count >= 5 {
+            // Scrollable canvas for large groups
+            ScrollableCompareCanvas(
+                photos: allComparePhotoItems,
+                scrollOffset: $photoScrollOffset,
+                onDoubleTap: { photoId in
+                    overlayPhotoId = photoId
+                }
+            )
+        } else {
+            // Standard canvas for small groups
+            CompareCanvas(
+                photos: comparePhotoItems,
+                onDoubleTap: { photoId in
+                    overlayPhotoId = photoId
+                }
+            )
+        }
     }
 
     // MARK: - Zoom Overlay
