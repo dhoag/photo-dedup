@@ -70,6 +70,9 @@ struct CompareCanvas: View {
     /// Photos to display (2-4 items)
     let photos: [ComparePhotoItem]
 
+    /// Called when a photo is double-tapped (passes photo ID)
+    var onDoubleTap: ((String) -> Void)?
+
     // MARK: - State
 
     @State private var hoveredPhotoId: String?
@@ -77,8 +80,9 @@ struct CompareCanvas: View {
     // MARK: - Initialization
 
     /// Creates a CompareCanvas with an array of photos.
-    init(photos: [ComparePhotoItem]) {
+    init(photos: [ComparePhotoItem], onDoubleTap: ((String) -> Void)? = nil) {
         self.photos = photos
+        self.onDoubleTap = onDoubleTap
     }
 
     /// Legacy initializer for backward compatibility (2 photos only).
@@ -210,6 +214,9 @@ struct CompareCanvas: View {
             withAnimation(.easeInOut(duration: 0.15)) {
                 hoveredPhotoId = hovering ? photo.id : nil
             }
+        }
+        .onTapGesture(count: 2) {
+            onDoubleTap?(photo.id)
         }
     }
 

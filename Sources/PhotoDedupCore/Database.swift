@@ -209,6 +209,13 @@ public final class DatabaseManager: @unchecked Sendable {
             }
         }
 
+        // Add fileSize column to deletion_log for GB tracking
+        migrator.registerMigration("v6_addFileSizeToDeletionLog") { db in
+            try db.alter(table: "deletion_log") { t in
+                t.add(column: "fileSize", .integer).notNull().defaults(to: 0)
+            }
+        }
+
         return migrator
     }
 }
@@ -825,6 +832,16 @@ extension DatabaseManager {
         let db = try writer()
         return try db.read { db in
             try DeletionLogEntry.fetchCount(db)
+        }
+    }
+
+    /// Returns the total bytes of all deleted photos (all-time).
+    /// - Returns: Total file size of all deletion log entries
+    public func fetchTotalDeletionBytes() throws -> Int64 {
+        let db = try writer()
+        return try db.read { db in
+            let sql = "SELECT COALESCE(SUM(fileSize), 0) FROM deletion_log"
+            return try Int64.fetchOne(db, sql: sql) ?? 0
         }
     }
 }

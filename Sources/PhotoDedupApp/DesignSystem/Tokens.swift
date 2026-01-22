@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 // MARK: - Color Extension for Hex Support
 
@@ -38,44 +39,62 @@ enum PDTokens {
     // MARK: - Colors
 
     enum Colors {
-        /// Main background color - #0F1115
-        static let background = Color(hex: "#0F1115")
+        /// Main background color - adapts to system appearance
+        static let background = Color(nsColor: .windowBackgroundColor)
 
-        /// Surface color for cards and containers - #161A22
-        static let surface = Color(hex: "#161A22")
+        /// Surface color for cards and containers
+        static let surface = Color(nsColor: .controlBackgroundColor)
 
-        /// Alternative surface color - #121620
-        static let surfaceAlt = Color(hex: "#121620")
+        /// Alternative surface color
+        static let surfaceAlt = Color(nsColor: .underPageBackgroundColor)
 
-        /// Divider and border color - #242B36
-        static let divider = Color(hex: "#242B36")
+        /// Divider and border color
+        static let divider = Color(nsColor: .separatorColor)
 
-        /// Primary text color - #E8EBF0
-        static let textPrimary = Color(hex: "#E8EBF0")
+        /// Primary text color
+        static let textPrimary = Color(nsColor: .labelColor)
 
-        /// Secondary text color - #9AA4B2
-        static let textSecondary = Color(hex: "#9AA4B2")
+        /// Secondary text color
+        static let textSecondary = Color(nsColor: .secondaryLabelColor)
 
-        /// Tertiary text color - #6B7586
-        static let textTertiary = Color(hex: "#6B7586")
+        /// Tertiary text color
+        static let textTertiary = Color(nsColor: .tertiaryLabelColor)
 
-        /// Accent color for interactive elements - #4C8DFF
-        static let accent = Color(hex: "#4C8DFF")
+        /// Accent color for interactive elements
+        static let accent = Color.accentColor
 
-        /// Accent hover state - #377BFF
-        static let accentHover = Color(hex: "#377BFF")
+        /// Accent hover state
+        static let accentHover = Color.accentColor.opacity(0.8)
 
-        /// Focus ring color - #79A7FF
-        static let focusRing = Color(hex: "#79A7FF")
+        /// Focus ring color
+        static let focusRing = Color.accentColor.opacity(0.5)
 
-        /// Success indicator (muted) - #3FA67A
-        static let successMuted = Color(hex: "#3FA67A")
+        /// Success indicator (muted) - adaptive for light/dark
+        static var successMuted: Color {
+            Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
+                appearance.bestMatch(from: [.darkAqua, .vibrantDark]) != nil
+                    ? NSColor(red: 0.247, green: 0.651, blue: 0.478, alpha: 1.0)  // #3FA67A
+                    : NSColor(red: 0.180, green: 0.545, blue: 0.341, alpha: 1.0)  // #2E8B57
+            }))
+        }
 
-        /// Warning indicator (muted) - #C9A227
-        static let warningMuted = Color(hex: "#C9A227")
+        /// Warning indicator (muted) - adaptive for light/dark
+        static var warningMuted: Color {
+            Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
+                appearance.bestMatch(from: [.darkAqua, .vibrantDark]) != nil
+                    ? NSColor(red: 0.788, green: 0.635, blue: 0.153, alpha: 1.0)  // #C9A227
+                    : NSColor(red: 0.698, green: 0.533, blue: 0.067, alpha: 1.0)  // #B28811
+            }))
+        }
 
-        /// Danger indicator (muted) - #C15858
-        static let dangerMuted = Color(hex: "#C15858")
+        /// Danger indicator (muted) - adaptive for light/dark
+        static var dangerMuted: Color {
+            Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
+                appearance.bestMatch(from: [.darkAqua, .vibrantDark]) != nil
+                    ? NSColor(red: 0.757, green: 0.345, blue: 0.345, alpha: 1.0)  // #C15858
+                    : NSColor(red: 0.698, green: 0.231, blue: 0.231, alpha: 1.0)  // #B23B3B
+            }))
+        }
     }
 
     // MARK: - Typography

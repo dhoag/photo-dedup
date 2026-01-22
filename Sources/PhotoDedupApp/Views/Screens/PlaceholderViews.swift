@@ -81,9 +81,9 @@ struct WelcomeView: View {
     @ViewBuilder
     private var safetyBulletsSection: some View {
         VStack(alignment: .leading, spacing: PDTokens.Spacing.sm) {
-            safetyBulletRow("Never deletes originals")
-            safetyBulletRow("Undo is supported")
             safetyBulletRow("You stay in control")
+            safetyBulletRow("Removed duplicates are moved to 'Recently Deleted' and recoverable")
+            safetyBulletRow("Prioritizes original content over duplicates")
         }
         .padding(PDTokens.Spacing.lg)
         .background(PDTokens.Colors.surface)
@@ -560,6 +560,12 @@ struct ResultsSummaryView: View {
     /// Whether groups have been loaded
     @State private var groupsLoaded = false
 
+    /// Show confirmation dialog for Easy duplicates removal
+    @State private var showEasyRemovalConfirmation = false
+
+    /// Show confirmation dialog for Similar duplicates removal
+    @State private var showSimilarRemovalConfirmation = false
+
     // MARK: - Body
 
     var body: some View {
@@ -633,6 +639,7 @@ struct ResultsSummaryView: View {
 
         // Easy: count photos that can be deleted (total - 1 per group)
         let easyPhotoCount = easyGroups.reduce(0) { $0 + max(0, $1.photos.count - 1) }
+        let similarPhotoCount = similarGroups.reduce(0) { $0 + max(0, $1.photos.count - 1) }
         let similarGroupCount = similarGroups.count
 
         // Calculate potential savings (sum of all deletable photo sizes)
@@ -646,12 +653,28 @@ struct ResultsSummaryView: View {
                 value: formatCount(easyPhotoCount),
                 subtext: "Potential savings: \(formatBytes(easySavings))",
                 icon: "doc.on.doc",
-                ctaPrimary: {
+                ctaPrimary: !easyGroups.isEmpty ? {
                     appState.enterReview(category: .easy)
-                },
-                ctaPrimaryLabel: "Browse Easy"
+                } : nil,
+                ctaPrimaryLabel: !easyGroups.isEmpty ? "Browse Easy" : nil,
+                ctaSecondary: easyPhotoCount > 0 ? {
+                    showEasyRemovalConfirmation = true
+                } : nil,
+                ctaSecondaryLabel: easyPhotoCount > 0 ? "Remove All" : nil
             )
             .frame(minWidth: 280, maxWidth: 320)
+            .confirmationDialog(
+                "Remove \(easyPhotoCount) Easy Duplicates?",
+                isPresented: $showEasyRemovalConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button("Remove", role: .destructive) {
+                    removeDuplicatesBatch(groups: easyGroups)
+                }
+                Button("Cancel", role: .cancel) { }
+            } message: {
+                Text("Photos will be moved to the \"Recently Deleted\" folder in Photos. You have 30 days to recover them.")
+            }
 
             // Similar photos card
             StatCard(
@@ -659,12 +682,49 @@ struct ResultsSummaryView: View {
                 value: formatGroupCount(similarGroupCount),
                 subtext: "Potential savings: \(formatBytes(similarSavings))",
                 icon: "photo.stack",
-                ctaPrimary: {
+                ctaPrimary: !similarGroups.isEmpty ? {
                     appState.enterReview(category: .similar)
-                },
-                ctaPrimaryLabel: "Browse Similar"
+                } : nil,
+                ctaPrimaryLabel: !similarGroups.isEmpty ? "Browse Similar" : nil,
+                ctaSecondary: similarPhotoCount > 0 ? {
+                    showSimilarRemovalConfirmation = true
+                } : nil,
+                ctaSecondaryLabel: similarPhotoCount > 0 ? "Remove All" : nil
             )
             .frame(minWidth: 280, maxWidth: 320)
+            .confirmationDialog(
+                "Remove \(similarPhotoCount) Similar Duplicates?",
+                isPresented: $showSimilarRemovalConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button("Remove", role: .destructive) {
+                    removeDuplicatesBatch(groups: similarGroups)
+                }
+                Button("Cancel", role: .cancel) { }
+            } message: {
+                Text("Photos will be moved to the \"Recently Deleted\" folder in Photos. You have 30 days to recover them.")
+            }
+        }
+    }
+
+    /// Removes all duplicates in the given groups and transitions to summary.
+    /// Deletion happens immediately since user already confirmed via dialog.
+    private func removeDuplicatesBatch(groups: [GroupInfo]) {
+        guard let appState = appState else { return }
+
+        // Set flag so Summary screen shows toast
+        appState.journey.showToastOnSummary = true
+
+        // Perform deletion asynchronously, then transition to summary
+        Task { @MainActor in
+            // Delete immediately - user already confirmed via dialog
+            let result = await viewModel.deleteBatchImmediately(groups: groups)
+
+            // Record deletion count for session stats and toast
+            appState.recordDeletions(count: result.photosDeleted)
+
+            // Transition to summary after deletion is sent to Photos
+            appState.journey.transition(to: .postRunSummary)
         }
     }
 
@@ -731,6 +791,15 @@ struct DuplicateBrowserView: View {
 
     /// Zoom level for the compare canvas (0 = fit to view, positive = zoom in, negative = zoom out)
     @State private var zoomLevel: Double = 0
+
+    /// Drag offset for panning the canvas
+    @State private var dragOffset: CGSize = .zero
+
+    /// Accumulated drag offset (persists between drag gestures)
+    @State private var accumulatedOffset: CGSize = .zero
+
+    /// Photo ID to show in full-screen overlay (nil = no overlay)
+    @State private var overlayPhotoId: String?
 
     // MARK: - Computed Properties
 
@@ -974,6 +1043,10 @@ struct DuplicateBrowserView: View {
             skipGroup()
             return .handled
         }
+        .onKeyPress(.return) {
+            keepPhoto(at: 0)
+            return .handled
+        }
         .onKeyPress(.space) {
             launchQuickLook()
             return .handled
@@ -993,6 +1066,7 @@ struct DuplicateBrowserView: View {
         .onKeyPress("0") {
             withAnimation(.easeInOut(duration: 0.2)) {
                 zoomLevel = 0
+                accumulatedOffset = .zero
             }
             return .handled
         }
@@ -1015,8 +1089,10 @@ struct DuplicateBrowserView: View {
             columnVisibility = newValue ? .all : .detailOnly
         }
         .onChange(of: viewModel.selectedGroupId) { _, _ in
-            // Reset zoom when switching groups
+            // Reset zoom and pan when switching groups
             zoomLevel = 0
+            accumulatedOffset = .zero
+            dragOffset = .zero
         }
         .alert("Error", isPresented: $viewModel.showErrorAlert) {
             Button("OK") { viewModel.clearError() }
@@ -1111,50 +1187,81 @@ struct DuplicateBrowserView: View {
     @ViewBuilder
     private var browserDetailView: some View {
         if let group = selectedGroup {
-            VStack(spacing: 0) {
-                // Header
-                browserGroupHeader(group)
+            ZStack {
+                VStack(spacing: 0) {
+                    // Header
+                    browserGroupHeader(group)
 
-                Divider()
-                    .background(PDTokens.Colors.divider)
+                    Divider()
+                        .background(PDTokens.Colors.divider)
 
-                // Scrollable and zoomable compare canvas
-                GeometryReader { geometry in
-                    let baseWidth = geometry.size.width - 2 * PDTokens.Spacing.lg
-                    let baseHeight = geometry.size.height - 2 * PDTokens.Spacing.lg
-                    let scaledWidth = max(1, baseWidth * zoomScale)
-                    let scaledHeight = max(1, baseHeight * zoomScale)
-
-                    ZStack(alignment: .bottomTrailing) {
-                        ScrollView([.horizontal, .vertical], showsIndicators: true) {
-                            browserCompareCanvasSection
-                                .frame(width: max(1, baseWidth), height: max(1, baseHeight))
-                                .scaleEffect(zoomScale, anchor: .topLeading)
-                                .frame(width: scaledWidth, height: scaledHeight, alignment: .topLeading)
-                                .padding(PDTokens.Spacing.lg)
-                        }
-                        .gesture(
-                            MagnifyGesture()
-                                .onChanged { value in
-                                    let delta = log(value.magnification) / log(1.25)
-                                    zoomLevel = max(-2, min(3, delta))
-                                }
+                    // Zoomable and pannable compare canvas
+                    GeometryReader { geometry in
+                        let baseWidth = geometry.size.width - 2 * PDTokens.Spacing.lg
+                        let baseHeight = geometry.size.height - 2 * PDTokens.Spacing.lg
+                        let totalOffset = CGSize(
+                            width: accumulatedOffset.width + dragOffset.width,
+                            height: accumulatedOffset.height + dragOffset.height
                         )
 
-                        // Zoom level overlay
-                        zoomOverlay
-                            .padding(PDTokens.Spacing.md)
+                        ZStack(alignment: .bottomTrailing) {
+                            // Canvas container with clipping
+                            browserCompareCanvasSection
+                                .frame(width: max(1, baseWidth), height: max(1, baseHeight))
+                                .scaleEffect(zoomScale, anchor: .center)
+                                .offset(totalOffset)
+                                .frame(width: geometry.size.width, height: geometry.size.height)
+                                .clipped()
+                                .contentShape(Rectangle()) // Make entire area draggable
+                                .gesture(
+                                    DragGesture()
+                                        .onChanged { value in
+                                            dragOffset = value.translation
+                                        }
+                                        .onEnded { value in
+                                            // Accumulate the offset
+                                            accumulatedOffset = CGSize(
+                                                width: accumulatedOffset.width + value.translation.width,
+                                                height: accumulatedOffset.height + value.translation.height
+                                            )
+                                            dragOffset = .zero
+                                        }
+                                )
+                                .gesture(
+                                    MagnifyGesture()
+                                        .onChanged { value in
+                                            let delta = log(value.magnification) / log(1.25)
+                                            zoomLevel = max(-2, min(3, delta))
+                                        }
+                                )
+
+                            // Zoom level overlay
+                            zoomOverlay
+                                .padding(PDTokens.Spacing.md)
+                        }
                     }
+
+                    // Decision bar
+                    browserDecisionBar
+
+                    // Why link
+                    browserWhyRecommendationLink
+                        .padding(.bottom, PDTokens.Spacing.md)
                 }
+                .background(PDTokens.Colors.background)
 
-                // Decision bar
-                browserDecisionBar
-
-                // Why link
-                browserWhyRecommendationLink
-                    .padding(.bottom, PDTokens.Spacing.md)
+                // Photo overlay (shown on double-click)
+                if let photoId = overlayPhotoId,
+                   let photoIndex = displayPhotos.firstIndex(where: { $0.id == photoId }) {
+                    let photo = displayPhotos[photoIndex]
+                    PhotoOverlayView(
+                        photo: photo,
+                        photoNumber: photoIndex + 1,
+                        thumbnail: viewModel.thumbnail(for: photoId),
+                        onDismiss: { overlayPhotoId = nil }
+                    )
+                }
             }
-            .background(PDTokens.Colors.background)
         } else {
             // Empty state
             VStack(spacing: PDTokens.Spacing.md) {
@@ -1229,7 +1336,12 @@ struct DuplicateBrowserView: View {
 
     @ViewBuilder
     private var browserCompareCanvasSection: some View {
-        CompareCanvas(photos: comparePhotoItems)
+        CompareCanvas(
+            photos: comparePhotoItems,
+            onDoubleTap: { photoId in
+                overlayPhotoId = photoId
+            }
+        )
     }
 
     // MARK: - Zoom Overlay
@@ -1267,11 +1379,12 @@ struct DuplicateBrowserView: View {
             .buttonStyle(.plain)
             .disabled(zoomLevel >= 3)
 
-            // Reset button (only show if not at default)
-            if zoomLevel != 0 {
+            // Reset button (only show if zoomed or panned)
+            if zoomLevel != 0 || accumulatedOffset != .zero {
                 Button {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         zoomLevel = 0
+                        accumulatedOffset = .zero
                     }
                 } label: {
                     Image(systemName: "arrow.counterclockwise")
@@ -1299,70 +1412,99 @@ struct DuplicateBrowserView: View {
 
     @ViewBuilder
     private var browserDecisionBar: some View {
-        HStack(spacing: PDTokens.Spacing.md) {
-            Spacer()
+        GeometryReader { geometry in
+            let isCompact = geometry.size.width < 600
 
-            // Dynamic Keep buttons based on number of photos
-            ForEach(Array(displayPhotos.enumerated()), id: \.offset) { index, _ in
+            HStack(spacing: PDTokens.Spacing.md) {
+                Spacer()
+
+                // Dynamic Keep buttons based on number of photos
+                ForEach(Array(displayPhotos.enumerated()), id: \.offset) { index, _ in
+                    Button {
+                        keepPhoto(at: index)
+                    } label: {
+                        HStack(spacing: PDTokens.Spacing.sm) {
+                            if !isCompact {
+                                Text("Keep")
+                                    .font(PDTokens.Typography.bodyMedium)
+                            }
+
+                            Text("\(index + 1)")
+                                .font(PDTokens.Typography.meta)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(index == 0 ? Color.white.opacity(0.2) : PDTokens.Colors.divider)
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                        }
+                        .padding(.horizontal, isCompact ? PDTokens.Spacing.md : PDTokens.Spacing.lg)
+                        .padding(.vertical, PDTokens.Spacing.sm)
+                    }
+                    .modifier(KeepButtonStyle(isPrimary: index == 0))
+                }
+
+                // Skip button
                 Button {
-                    keepPhoto(at: index)
+                    skipGroup()
                 } label: {
                     HStack(spacing: PDTokens.Spacing.sm) {
-                        Text("Keep \(index + 1)")
-                            .font(PDTokens.Typography.bodyMedium)
+                        if !isCompact {
+                            Text("Skip")
+                                .font(PDTokens.Typography.bodyMedium)
+                        }
 
-                        Text("\(index + 1)")
+                        Text("S")
                             .font(PDTokens.Typography.meta)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(index == 0 ? Color.white.opacity(0.2) : PDTokens.Colors.divider)
+                            .background(PDTokens.Colors.divider)
                             .clipShape(RoundedRectangle(cornerRadius: 4))
                     }
-                    .padding(.horizontal, PDTokens.Spacing.lg)
+                    .padding(.horizontal, isCompact ? PDTokens.Spacing.md : PDTokens.Spacing.lg)
                     .padding(.vertical, PDTokens.Spacing.sm)
                 }
-                .modifier(KeepButtonStyle(isPrimary: index == 0))
-            }
+                .pdTertiary()
 
-            // Skip button
-            Button {
-                skipGroup()
-            } label: {
-                HStack(spacing: PDTokens.Spacing.sm) {
-                    Text("Skip")
-                        .font(PDTokens.Typography.bodyMedium)
+                Spacer()
 
-                    Text("S")
-                        .font(PDTokens.Typography.meta)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(PDTokens.Colors.divider)
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                // Clean button - always cleans all reviewed groups
+                // Shows photo count (not group count) and is secondary style (Keep 1 is primary)
+                Button {
+                    let result = viewModel.cleanAllReviewedGroups()
+                    // If all groups are cleaned, navigate to post-run summary
+                    if result.wasLastGroup {
+                        appState?.journey.transition(to: .postRunSummary)
+                    }
+                } label: {
+                    // Calculate photos to delete from reviewed groups + current group
+                    let currentGroupDeletionCount = selectedGroup?.photosToDelete.count ?? 0
+                    let reviewedDeletionCount = viewModel.totalMarkedForDeletion
+                    let isCurrentGroupReviewed = selectedGroup.map { viewModel.reviewedGroupIds.contains($0.id) } ?? true
+                    let totalToDelete = reviewedDeletionCount + (isCurrentGroupReviewed ? 0 : currentGroupDeletionCount)
+                    let displayCount = max(1, totalToDelete)
+
+                    let currentGroupSize = selectedGroup?.totalDeletionSize ?? 0
+                    let totalSize = viewModel.totalDeletionSize + (isCurrentGroupReviewed ? 0 : currentGroupSize)
+                    let formattedSize = ByteCountFormatter.string(fromByteCount: totalSize, countStyle: .file)
+
+                    if isCompact {
+                        Text("Clean \(displayCount)")
+                            .font(PDTokens.Typography.bodyMedium)
+                            .padding(.horizontal, PDTokens.Spacing.md)
+                            .padding(.vertical, PDTokens.Spacing.sm)
+                    } else {
+                        Text("Clean \(displayCount) (\(formattedSize))")
+                            .font(PDTokens.Typography.bodyMedium)
+                            .padding(.horizontal, PDTokens.Spacing.lg)
+                            .padding(.vertical, PDTokens.Spacing.sm)
+                    }
                 }
-                .padding(.horizontal, PDTokens.Spacing.lg)
-                .padding(.vertical, PDTokens.Spacing.sm)
+                .pdSecondary()
+                // Never disabled - always able to clean current selection
             }
-            .pdTertiary()
-
-            Spacer()
-
-            // Clean button - always cleans all reviewed groups
-            Button {
-                let result = viewModel.cleanAllReviewedGroups()
-                // If all groups are cleaned, navigate to post-run summary
-                if result.wasLastGroup {
-                    appState?.journey.transition(to: .postRunSummary)
-                }
-            } label: {
-                Text("Clean \(viewModel.reviewedCount) (\(viewModel.formattedDeletionSize))")
-                    .font(PDTokens.Typography.bodyMedium)
-                    .padding(.horizontal, PDTokens.Spacing.lg)
-                    .padding(.vertical, PDTokens.Spacing.sm)
-            }
-            .pdPrimary()
-            // Never disabled - always able to clean current selection
+            .padding(PDTokens.Spacing.md)
+            .frame(maxWidth: .infinity)
         }
-        .padding(PDTokens.Spacing.md)
+        .frame(height: 60)
         .background(PDTokens.Colors.surface)
     }
 

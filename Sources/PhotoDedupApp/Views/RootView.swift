@@ -34,7 +34,6 @@ struct RootView: View {
         }
         .environment(appState)
         .focusedSceneValue(\.appState, appState)
-        .preferredColorScheme(.dark)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 JourneyNavigator()

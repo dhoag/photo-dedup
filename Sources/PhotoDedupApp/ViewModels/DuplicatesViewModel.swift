@@ -729,7 +729,8 @@ final class DuplicatesViewModel {
                         assetsToDelete.append(asset)
                         deletionEntries.append(DeletionLogEntry(
                             photoId: photo.id,
-                            groupId: group.id
+                            groupId: group.id,
+                            fileSize: photo.photo.fileSize ?? 0
                         ))
                     }
                 }
@@ -935,6 +936,96 @@ final class DuplicatesViewModel {
         )
     }
 
+    /// Performs immediate batch deletion of all duplicates in the given groups.
+    /// Used by Results screen "Remove Duplicates" button after user confirms.
+    /// Unlike cleanAllReviewedGroups, this does not show a toast or allow undo -
+    /// the user already confirmed via the confirmation dialog.
+    /// - Parameter groupsToDelete: The groups whose non-keeper photos should be deleted.
+    /// - Returns: CleanupResult indicating total photos deleted and size freed.
+    func deleteBatchImmediately(groups groupsToDelete: [GroupInfo]) async -> CleanupResult {
+        guard !groupsToDelete.isEmpty else {
+            return CleanupResult(photosDeleted: 0, sizeFreed: 0, wasLastGroup: true)
+        }
+
+        isDeletingInProgress = true
+
+        // Collect all photos to delete (non-keepers from each group)
+        var allPhotosToDelete: [PhotoInfo] = []
+        var totalDeletionSize: Int64 = 0
+        var photoToGroupMap: [String: Int64] = [:]
+
+        for group in groupsToDelete {
+            // Get non-keeper photos (all photos except the keeper)
+            let photosToDelete = group.photos.filter { !$0.isKeeper }
+            allPhotosToDelete.append(contentsOf: photosToDelete)
+            for photo in photosToDelete {
+                totalDeletionSize += photo.photo.fileSize ?? 0
+                photoToGroupMap[photo.id] = group.id
+            }
+        }
+
+        guard !allPhotosToDelete.isEmpty else {
+            isDeletingInProgress = false
+            return CleanupResult(photosDeleted: 0, sizeFreed: 0, wasLastGroup: true)
+        }
+
+        do {
+            // Fetch assets for photos (they may not be loaded yet from Results screen)
+            let photoIds = allPhotosToDelete.map { $0.id }
+            let fetchedAssets = photoLibrary.fetchAssets(identifiers: photoIds)
+
+            // Collect assets and log entries
+            var assetsToDelete: [PHAsset] = []
+            var deletionEntries: [DeletionLogEntry] = []
+
+            for photo in allPhotosToDelete {
+                // Use fetched asset (not photo.asset which may be nil)
+                if let asset = fetchedAssets[photo.id], let groupId = photoToGroupMap[photo.id] {
+                    assetsToDelete.append(asset)
+                    deletionEntries.append(DeletionLogEntry(
+                        photoId: photo.id,
+                        groupId: groupId,
+                        fileSize: photo.photo.fileSize ?? 0
+                    ))
+                }
+            }
+
+            // Delete from Photos library
+            try await photoLibrary.deletePhotos(assetsToDelete)
+
+            // Log deletions
+            try database.saveDeletionLogEntries(deletionEntries)
+
+            // Clean up database
+            let deletedPhotoIds = deletionEntries.map { $0.photoId }
+            try database.deleteGroupMembers(photoIds: deletedPhotoIds)
+            try database.cleanupSingleMemberGroups()
+
+            // Remove these groups from in-memory state
+            let deletedGroupIds = Set(groupsToDelete.map { $0.id })
+            groups.removeAll { deletedGroupIds.contains($0.id) }
+            for groupId in deletedGroupIds {
+                reviewedGroupIds.remove(groupId)
+            }
+
+            // Update selection if needed
+            if let id = selectedGroupId, !groups.contains(where: { $0.id == id }) {
+                selectedGroupId = groups.first?.id
+            }
+
+        } catch {
+            handleError(error)
+        }
+
+        isDeletingInProgress = false
+
+        return CleanupResult(
+            photosDeleted: allPhotosToDelete.count,
+            sizeFreed: totalDeletionSize,
+            wasLastGroup: groups.isEmpty
+        )
+    }
+
     /// Removes a group from the UI and advances selection to the next group.
     /// - Parameters:
     ///   - groupIndex: The index of the group to remove.
@@ -1072,7 +1163,8 @@ final class DuplicatesViewModel {
                     assetsToDelete.append(asset)
                     deletionEntries.append(DeletionLogEntry(
                         photoId: photo.id,
-                        groupId: cleanup.groupId
+                        groupId: cleanup.groupId,
+                        fileSize: photo.photo.fileSize ?? 0
                     ))
                 }
             }
@@ -1152,7 +1244,8 @@ final class DuplicatesViewModel {
                     assetsToDelete.append(asset)
                     deletionEntries.append(DeletionLogEntry(
                         photoId: photo.id,
-                        groupId: groupId
+                        groupId: groupId,
+                        fileSize: photo.photo.fileSize ?? 0
                     ))
                 }
             }

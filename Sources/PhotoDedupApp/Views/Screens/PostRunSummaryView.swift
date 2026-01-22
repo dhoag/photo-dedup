@@ -30,8 +30,8 @@ struct PostRunSummaryView: View {
     /// Total number of items removed all-time.
     @State private var allTimeRemovedCount: Int = 0
 
-    /// Whether an undo operation is in progress.
-    @State private var isUndoing: Bool = false
+    /// Total bytes removed all-time.
+    @State private var allTimeBytesRemoved: Int64 = 0
 
     // MARK: - Constants
 
@@ -87,15 +87,6 @@ struct PostRunSummaryView: View {
             // Stat card
             statCardSection
 
-            // Undo button
-            undoButtonSection
-
-            Spacer()
-                .frame(height: PDTokens.Spacing.lg)
-
-            // Primary action buttons
-            primaryActionsSection
-
             Spacer()
         }
         .padding(PDTokens.Spacing.xl)
@@ -110,13 +101,18 @@ struct PostRunSummaryView: View {
                 .font(.system(size: 48))
                 .foregroundColor(PDTokens.Colors.successMuted)
 
-            Text("Cleanup Complete")
+            Text("Summary")
                 .font(PDTokens.Typography.title)
                 .foregroundColor(PDTokens.Colors.textPrimary)
         }
     }
 
     // MARK: - Stat Card Section
+
+    /// Formatted all-time bytes as string.
+    private var allTimeBytesText: String {
+        ByteCountFormatter.string(fromByteCount: allTimeBytesRemoved, countStyle: .file)
+    }
 
     @ViewBuilder
     private var statCardSection: some View {
@@ -130,62 +126,17 @@ struct PostRunSummaryView: View {
             )
             .frame(maxWidth: 280)
 
-            // All-time removed stat
+            // All-time removed stat with GB savings
             StatCard(
                 title: "All Time",
                 value: allTimeRemovedText,
-                subtext: "Total photos cleaned up",
+                subtext: "Total photos cleaned up\nSaving \(allTimeBytesText)",
                 icon: "chart.bar.fill"
             )
             .frame(maxWidth: 280)
         }
     }
 
-    // MARK: - Undo Button Section
-
-    @ViewBuilder
-    private var undoButtonSection: some View {
-        Button {
-            performUndo()
-        } label: {
-            HStack(spacing: PDTokens.Spacing.sm) {
-                if isUndoing {
-                    ProgressView()
-                        .progressViewStyle(.circular)
-                        .scaleEffect(0.8)
-                }
-                Text("Undo Last Run")
-            }
-            .frame(minWidth: 140)
-        }
-        .pdSecondary()
-        .disabled(isUndoing)
-    }
-
-    // MARK: - Primary Actions Section
-
-    @ViewBuilder
-    private var primaryActionsSection: some View {
-        HStack(spacing: PDTokens.Spacing.md) {
-            // Browse Results - Secondary action
-            Button {
-                browseResults()
-            } label: {
-                Text("Browse Results")
-                    .frame(minWidth: 120)
-            }
-            .pdSecondary()
-
-            // Run Again - Primary action
-            Button {
-                runAgain()
-            } label: {
-                Text("Run Again")
-                    .frame(minWidth: 120)
-            }
-            .pdPrimary()
-        }
-    }
 
     // MARK: - Toast Overlay
 
@@ -195,11 +146,11 @@ struct PostRunSummaryView: View {
             Spacer()
 
             if showToast {
+                // Informational toast without undo button
+                // (Photos API doesn't support restoring from Recently Deleted)
                 ToastView(
                     message: toastMessage,
-                    undoAction: {
-                        performUndo()
-                    }
+                    undoAction: nil
                 )
                 .transition(.move(edge: .bottom).combined(with: .opacity))
                 .padding(.bottom, PDTokens.Spacing.xl)
@@ -215,65 +166,47 @@ struct PostRunSummaryView: View {
         // Load session count from AppState
         sessionRemovedCount = appState?.sessionDeletionCount ?? 0
 
-        // Load all-time count from database
+        // Load all-time count and bytes from database
         do {
             let database = DatabaseManager.shared
             if !database.isOpen {
                 try database.open()
             }
             allTimeRemovedCount = try database.fetchTotalDeletionCount()
+            allTimeBytesRemoved = try database.fetchTotalDeletionBytes()
         } catch {
             // On error, show 0
             allTimeRemovedCount = 0
+            allTimeBytesRemoved = 0
         }
     }
 
     /// Shows the toast with a slight delay for better UX.
+    /// Only shows toast if coming from Results > Remove Duplicates.
     private func showToastWithDelay() {
+        // Only show toast if coming from Results > Remove Duplicates
+        guard appState?.journey.showToastOnSummary == true else { return }
+
+        // Reset the flag
+        appState?.journey.showToastOnSummary = false
+
         // Small delay before showing toast
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             withAnimation {
                 showToast = true
             }
 
-            // Auto-dismiss after duration
+            // Auto-dismiss after duration (deletion commits after this)
             DispatchQueue.main.asyncAfter(deadline: .now() + toastDuration) {
                 withAnimation {
                     showToast = false
                 }
+                // Note: Deletion is committed by DuplicatesViewModel after toast closes
+                // There is no undo API for Recently Deleted photos
             }
         }
     }
 
-    /// Performs the undo operation.
-    private func performUndo() {
-        // Hide toast if showing
-        withAnimation {
-            showToast = false
-        }
-
-        isUndoing = true
-
-        // Simulate undo operation (would connect to PhotoDedupCore)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            isUndoing = false
-            // After undo, could transition back to reviewing or show confirmation
-            // For now, just reset the count visually
-            withAnimation {
-                sessionRemovedCount = 0
-            }
-        }
-    }
-
-    /// Transitions to browse the results.
-    private func browseResults() {
-        appState?.journey.transition(to: .reviewing)
-    }
-
-    /// Starts a new scan.
-    private func runAgain() {
-        appState?.startScan()
-    }
 }
 
 // MARK: - Preview

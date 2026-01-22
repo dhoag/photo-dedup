@@ -274,10 +274,14 @@ public struct DeletionLogEntry: Codable, Equatable {
     /// The duplicate group this deletion was part of
     public let groupId: Int64
 
-    public init(photoId: String, deletedAt: Date = Date(), groupId: Int64) {
+    /// File size of the deleted photo in bytes (for GB tracking)
+    public let fileSize: Int64
+
+    public init(photoId: String, deletedAt: Date = Date(), groupId: Int64, fileSize: Int64 = 0) {
         self.photoId = photoId
         self.deletedAt = deletedAt
         self.groupId = groupId
+        self.fileSize = fileSize
     }
 }
 
@@ -287,7 +291,7 @@ extension DeletionLogEntry: FetchableRecord, PersistableRecord {
     public static var databaseTableName: String { "deletion_log" }
 
     public enum Columns: String, ColumnExpression {
-        case photoId, deletedAt, groupId
+        case photoId, deletedAt, groupId, fileSize
     }
 }
 

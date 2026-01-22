@@ -24,16 +24,16 @@ Review the UI design, specifically the user workflow and how they would interact
 
 ## Summary
 
-Photo Dedup uses a seven-stage journey system that guides users from first launch through automated photo cleanup. The UI implements a progressive trust model where users earn access to automation features through demonstrated comfort with the app's recommendations. The application consists of seven main screens connected by a state machine that enforces valid transitions.
+Photo Dedup uses a five-stage journey system that guides users from first launch through photo cleanup. The application consists of five main screens connected by a state machine that enforces valid transitions. Clean button behavior automatically applies decisions to all reviewed groups for efficiency.
 
 ## User Workflow Overview
 
 The complete user journey follows this progression:
 
 ```
-Welcome → Scan → Results Summary → Duplicate Browser → Trust Offer → Trust Dashboard → Post-Run Summary
-   │                                     ↑                │               │
-   └─────────────────────────────────────┴────────────────┴───────────────┘
+Welcome → Scan → Results Summary → Duplicate Browser → Post-Run Summary
+   │                                     ↑                    │
+   └─────────────────────────────────────┴────────────────────┘
                               (can return to earlier stages)
 ```
 
@@ -45,8 +45,6 @@ Welcome → Scan → Results Summary → Duplicate Browser → Trust Offer → T
 | `.scanning` | ScanProgressView | Show scan progress with 3-step stepper |
 | `.resultsSummary` | ResultsSummaryView | Display what was found (browse-first) |
 | `.reviewing` | DuplicateBrowserView | Make decisions on duplicate groups |
-| `.trustOffer` | TrustOfferView (modal) | Invite user to enable automation |
-| `.trustDashboard` | TrustDashboardView | Configure Trust Mode rules |
 | `.postRunSummary` | PostRunSummaryView | Show cleanup results, offer undo |
 
 ## Detailed Screen Interactions
@@ -178,72 +176,14 @@ This is the primary workspace where users make decisions.
 | `Cmd+I` | Toggle inspector |
 
 **Decision Actions**:
-- **Keep Left**: Swaps keeper to left photo, records review, confirms group, auto-navigates to next
-- **Keep Right**: Swaps keeper to right photo, records review, confirms group, auto-navigates to next
+- **Keep Left**: Swaps keeper to left photo, confirms group, auto-navigates to next
+- **Keep Right**: Swaps keeper to right photo, confirms group, auto-navigates to next
 - **Skip**: Marks group as skipped without decision
-- **Clean**:
-  - Normal mode: Cleans current group only
-  - Trust Mode: Cleans all reviewed groups
-  - Transitions to `.postRunSummary` if last group
+- **Clean**: Cleans all reviewed groups, transitions to `.postRunSummary` if last group
 
 ---
 
-### 5. Trust Offer Screen (`TrustOfferView`)
-
-**Location**: `Sources/PhotoDedupApp/Views/Screens/PlaceholderViews.swift:1365-1517`
-
-**Presentation**: Modal sheet (not full screen navigation)
-
-**When It Appears**:
-Trust Mode is offered when the user:
-- Has reviewed at least 10 groups AND
-- Has not dismissed the offer more than 2 times in 30 days AND
-- Trust Mode is not already enabled
-
-**What Users See**:
-- Shield icon
-- Title: "Want to speed things up next time?"
-- Explanation of Trust Mode benefits:
-  - "Trust Mode can automatically remove exact duplicates and apply the same choices you've made."
-  - "You can review or undo at any time."
-- Safety bullets:
-  - "Removes exact duplicates"
-  - "Keeps the best photo"
-  - "Review or undo anytime"
-
-**User Interactions**:
-- Click "Not Now" → dismisses sheet, records dismissal
-- Click "Enable Trust Mode" → enables Trust Mode, transitions to `.trustDashboard`
-
----
-
-### 6. Trust Dashboard Screen (`TrustDashboardView`)
-
-**Location**: `Sources/PhotoDedupApp/Views/Screens/TrustDashboardView.swift:14-216`
-
-**What Users See**:
-- Title section: "Trust Mode" with "Configure how duplicates are handled automatically"
-- Three rule blocks:
-  1. **Automatic actions**: "Exact duplicates", "Similar photos above X% similarity"
-  2. **Always keep**: "Highest resolution", "Oldest original", "Favorites & edited photos"
-  3. **Safety**: "Undo supported", "Review anytime"
-- Similarity threshold slider (80% - 99%, default 95%)
-- Helper text explaining the threshold
-
-**User Interactions**:
-- Adjust similarity threshold slider
-- Click "Review First" → transitions to `.reviewing`
-- Click "Run Cleanup" → executes cleanup, transitions to `.postRunSummary`
-
-**Trust Mode Rules**:
-- Auto-remove exact duplicates
-- Auto-remove similar photos above threshold
-- Always keep: highest resolution, oldest original, favorites/edited
-- All actions are reversible via undo
-
----
-
-### 7. Post-Run Summary Screen (`PostRunSummaryView`)
+### 5. Post-Run Summary Screen (`PostRunSummaryView`)
 
 **Location**: `Sources/PhotoDedupApp/Views/Screens/PostRunSummaryView.swift:16-277`
 
@@ -273,7 +213,7 @@ The toolbar displays a horizontal navigation bar with four navigable stages:
 - Review (`.reviewing`)
 - Complete (`.postRunSummary`)
 
-**Note**: `.scanning` and `.trustOffer` are excluded (transient/modal states)
+**Note**: `.scanning` is excluded (transient state)
 
 **Visual States**:
 - **Active**: Highlighted with accent color background
@@ -282,12 +222,15 @@ The toolbar displays a horizontal navigation bar with four navigable stages:
 
 **Stage Mapping**:
 - During `.scanning`, the "Home" step shows as active
-- During `.trustOffer` or `.trustDashboard`, the "Review" step shows as active
 
 **Navigation Rules**:
 - Welcome is always accessible
 - Other stages require scan results to exist (current or prior session)
 - Transitions validated via `JourneyStateManager.canTransition(to:)`
+
+**App Launch Behavior**:
+- If prior scan results exist, open directly to the Results Summary screen (`.resultsSummary`)
+- If no prior results, open to the Welcome screen (`.welcome`)
 
 ---
 
@@ -301,8 +244,7 @@ The toolbar displays a horizontal navigation bar with four navigable stages:
 - Injected into environment at `RootView.swift:46`
 
 **JourneyStateManager** (`Sources/PhotoDedupApp/State/JourneyState.swift`):
-- Manages the seven journey stages
-- Tracks Trust Mode metrics (groups reviewed, decisions made, recommendation acceptance)
+- Manages the five journey stages
 - Persists state to UserDefaults
 - Enforces transition rules
 
@@ -315,28 +257,10 @@ From each stage, valid transitions are:
 | `.welcome` | `.scanning` (always), `.resultsSummary`, `.reviewing`, `.postRunSummary` (if prior results exist) |
 | `.scanning` | `.resultsSummary` (on completion) |
 | `.resultsSummary` | `.reviewing`, `.scanning`, `.postRunSummary` |
-| `.reviewing` | `.trustOffer` (if eligible), `.trustDashboard` (if enabled), `.postRunSummary`, `.resultsSummary`, `.scanning` |
-| `.trustOffer` | `.trustDashboard` (accept), `.reviewing` (dismiss), `.scanning` |
-| `.trustDashboard` | `.reviewing`, `.postRunSummary`, `.scanning`, `.resultsSummary` |
+| `.reviewing` | `.postRunSummary`, `.resultsSummary`, `.scanning` |
 | `.postRunSummary` | `.scanning`, `.reviewing`, `.resultsSummary` |
 
 **Special**: Any stage can return to `.welcome` (resets all state)
-
----
-
-## Trust Mode Eligibility
-
-Trust Mode offer is triggered when:
-1. `trustModeEnabled == false`
-2. Dismissals in last 30 days < 2
-3. Groups reviewed >= 10
-
-**Metrics Tracked**:
-- `reviewedGroups`: Count of groups reviewed
-- `totalDecisions`: Total decisions made
-- `acceptedRecommendations`: Times user accepted app recommendation
-- `sessionsWithScan`: Sessions within last 7 days
-- `offerDismissals`: Dismissal records within 30 days
 
 ---
 
@@ -355,8 +279,7 @@ Standard tokens used across all screens:
 ## Code References
 
 ### Screen Views
-- `Sources/PhotoDedupApp/Views/Screens/PlaceholderViews.swift` - Contains WelcomeView, ScanProgressView, ResultsSummaryView, DuplicateBrowserView, TrustOfferView
-- `Sources/PhotoDedupApp/Views/Screens/TrustDashboardView.swift:14-216` - Trust Mode configuration
+- `Sources/PhotoDedupApp/Views/Screens/PlaceholderViews.swift` - Contains WelcomeView, ScanProgressView, ResultsSummaryView, DuplicateBrowserView
 - `Sources/PhotoDedupApp/Views/Screens/PostRunSummaryView.swift:16-277` - Cleanup results
 
 ### Navigation
@@ -377,7 +300,7 @@ Standard tokens used across all screens:
 ## Historical Context (from thoughts/)
 
 Existing UX documentation in the codebase:
-- `thoughts/shared/UX/journey.md` - Onboarding → Trust Mode journey specification
+- `thoughts/shared/UX/journey.md` - Onboarding journey specification
 - `thoughts/shared/UX/screens.yaml` - Complete screen definitions and component hierarchy
 - `thoughts/shared/UX/acceptance_criteria.md` - Acceptance criteria for the journey
 - `thoughts/shared/UX/copy.md` - Microcopy guidelines (calm, trustworthy, macOS-native)
@@ -385,7 +308,6 @@ Existing UX documentation in the codebase:
 
 Related implementation plans:
 - `thoughts/shared/plans/2026-01-19-photo-dedup-ui-redesign.md`
-- `thoughts/shared/plans/2026-01-19-trust-flow-navigation.md`
 
 ---
 
@@ -393,8 +315,7 @@ Related implementation plans:
 
 1. **Safety First**: "Nothing is deleted yet" appears at every stage before action
 2. **Browse Before Act**: Users see what was found before any deletion option
-3. **Progressive Trust**: Automation is earned through demonstrated user comfort
-4. **Keyboard-First**: Full keyboard navigation for power users
-5. **Undo Always Available**: Recovery path visible at every deletion point
-6. **Two-Tier Detection**: Easy (exact) vs Similar (visual) kept separate throughout
-7. **Ask, Don't Push**: Trust Mode is offered, never forced
+3. **Keyboard-First**: Full keyboard navigation for power users
+4. **Undo Always Available**: Recovery path visible at every deletion point
+5. **Two-Tier Detection**: Easy (exact) vs Similar (visual) kept separate throughout
+6. **Batch Clean**: Clean button applies decisions to all reviewed groups for efficiency

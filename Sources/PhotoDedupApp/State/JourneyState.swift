@@ -84,6 +84,9 @@ final class JourneyStateManager {
     /// Whether the inspector panel is visible
     var inspectorVisible: Bool = false
 
+    /// Whether to show toast when entering postRunSummary (set by Results screen Remove Duplicates)
+    var showToastOnSummary: Bool = false
+
     // MARK: - Configuration
 
     /// Similarity threshold for similar photo detection (0.80 - 0.99)
