@@ -1454,19 +1454,19 @@ struct DuplicateBrowserView: View {
             .buttonStyle(.plain)
             .disabled(zoomLevel >= 3)
 
-            // Reset button (only show if zoomed or panned)
-            if zoomLevel != 0 || accumulatedOffset != .zero {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        zoomLevel = 0
-                        accumulatedOffset = .zero
-                    }
-                } label: {
-                    Image(systemName: "arrow.counterclockwise")
-                        .font(.system(size: 12))
+            // Reset button (always visible, disabled when at default state)
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    zoomLevel = 0
+                    accumulatedOffset = .zero
                 }
-                .buttonStyle(.plain)
+            } label: {
+                Image(systemName: "arrow.counterclockwise")
+                    .font(.system(size: 12))
             }
+            .buttonStyle(.plain)
+            .disabled(zoomLevel == 0 && accumulatedOffset == .zero)
+            .opacity(zoomLevel == 0 && accumulatedOffset == .zero ? 0.4 : 1.0)
         }
         .padding(.horizontal, PDTokens.Spacing.sm)
         .padding(.vertical, PDTokens.Spacing.xs)
