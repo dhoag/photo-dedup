@@ -286,14 +286,6 @@ struct DuplicateBrowserView: View {
                 }
             }
         }
-        .toast(
-            isPresented: .init(
-                get: { viewModel.toastManager.isShowing },
-                set: { viewModel.toastManager.isShowing = $0 }
-            ),
-            message: viewModel.toastManager.message,
-            undoAction: viewModel.toastManager.undoAction
-        )
         .searchable(text: $searchText, placement: .sidebar, prompt: "Search groups...")
         .background(PDTokens.Colors.background)
         .toolbar {
@@ -781,10 +773,12 @@ struct DuplicateBrowserView: View {
                 // Clean button - always cleans all reviewed groups
                 // Shows photo count (not group count) and is secondary style (Keep 1 is primary)
                 Button {
-                    let result = viewModel.cleanAllReviewedGroups()
-                    // If all groups are cleaned, navigate to post-run summary
-                    if result.wasLastGroup {
-                        appState?.journey.transition(to: .postRunSummary)
+                    Task {
+                        let result = await viewModel.cleanAllReviewedGroupsWithConfirmation()
+                        // Only navigate if user confirmed and all groups were cleaned
+                        if !result.wasCancelled && result.wasLastGroup {
+                            appState?.journey.transition(to: .postRunSummary)
+                        }
                     }
                 } label: {
                     // Calculate photos to delete from reviewed groups + current group
@@ -811,7 +805,7 @@ struct DuplicateBrowserView: View {
                     }
                 }
                 .pdSecondary()
-                // Never disabled - always able to clean current selection
+                .disabled(viewModel.isDeletingInProgress)
             }
             .padding(PDTokens.Spacing.md)
             .frame(maxWidth: .infinity)

@@ -170,19 +170,18 @@ struct ResultsSummaryView: View {
     private func removeDuplicatesBatch(groups: [GroupInfo]) {
         guard let appState = appState else { return }
 
-        // Set flag so Summary screen shows toast
-        appState.journey.showToastOnSummary = true
-
-        // Perform deletion asynchronously, then transition to summary
+        // Perform deletion asynchronously, then transition to summary only if confirmed
         Task { @MainActor in
-            // Delete immediately - user already confirmed via dialog
+            // Delete immediately - user already confirmed via SwiftUI dialog
+            // Photos will show its own confirmation dialog
             let result = await viewModel.deleteBatchImmediately(groups: groups)
 
-            // Record deletion count for session stats and toast
-            appState.recordDeletions(count: result.photosDeleted)
-
-            // Transition to summary after deletion is sent to Photos
-            appState.journey.transition(to: .postRunSummary)
+            // Only navigate if user confirmed Photos deletion (not cancelled)
+            if !result.wasCancelled {
+                appState.journey.showToastOnSummary = true
+                appState.recordDeletions(count: result.photosDeleted)
+                appState.journey.transition(to: .postRunSummary)
+            }
         }
     }
 

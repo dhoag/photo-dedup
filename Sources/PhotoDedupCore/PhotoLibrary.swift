@@ -105,6 +105,9 @@ public enum PhotoLibraryError: Error, LocalizedError {
     /// Photo deletion failed.
     case deletionFailed(String)
 
+    /// User cancelled the deletion confirmation dialog.
+    case deletionCancelled
+
     /// The image data is corrupted or unreadable.
     case corruptedImage(String)
 
@@ -133,6 +136,8 @@ public enum PhotoLibraryError: Error, LocalizedError {
             return "Failed to generate thumbnail for photo: \(identifier)"
         case .deletionFailed(let message):
             return "Photo deletion failed: \(message)"
+        case .deletionCancelled:
+            return "Photo deletion was cancelled."
         case .corruptedImage(let identifier):
             return "Image data is corrupted or unreadable: \(identifier)"
         case .iCloudDownloadFailed(let identifier):
@@ -161,6 +166,8 @@ public enum PhotoLibraryError: Error, LocalizedError {
             return "The photo may be corrupted. Try opening it in the Photos app."
         case .deletionFailed:
             return "Make sure you have permission to delete photos. Try again later."
+        case .deletionCancelled:
+            return nil  // User action, no recovery needed
         case .corruptedImage:
             return "The photo is damaged and cannot be processed. It will be skipped."
         case .iCloudDownloadFailed:
@@ -922,7 +929,8 @@ public final class PhotoLibraryManager: @unchecked Sendable {
     /// are moved to the Recently Deleted album where they remain for 30 days.
     ///
     /// - Parameter assets: The PHAssets to delete.
-    /// - Throws: `PhotoLibraryError.deletionFailed` if deletion fails.
+    /// - Throws: `PhotoLibraryError.deletionCancelled` if user cancels the confirmation dialog.
+    /// - Throws: `PhotoLibraryError.deletionFailed` if deletion fails for other reasons.
     public func deletePhotos(_ assets: [PHAsset]) async throws {
         guard !assets.isEmpty else { return }
 
@@ -931,6 +939,12 @@ public final class PhotoLibraryManager: @unchecked Sendable {
                 PHAssetChangeRequest.deleteAssets(assets as NSFastEnumeration)
             }
         } catch {
+            // Check if user cancelled the deletion confirmation dialog
+            // PHPhotosError.userCancelled has code 3072
+            let nsError = error as NSError
+            if nsError.domain == "PHPhotosErrorDomain" && nsError.code == 3072 {
+                throw PhotoLibraryError.deletionCancelled
+            }
             throw PhotoLibraryError.deletionFailed(error.localizedDescription)
         }
     }
