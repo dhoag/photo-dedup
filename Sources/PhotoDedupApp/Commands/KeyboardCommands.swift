@@ -4,15 +4,41 @@ import SwiftUI
 
 /// Menu commands with keyboard shortcuts for the Photo Dedup application.
 ///
+/// ## Global Menu Shortcuts
 /// These commands provide global keyboard shortcuts for common actions:
-/// - Cmd+L: Toggle sidebar visibility
-/// - Cmd+I: Toggle inspector panel
-/// - Cmd+F: Focus search field (handled by .searchable)
+/// - `Cmd+L`: Toggle sidebar visibility
+/// - `Cmd+I`: Toggle inspector panel
+/// - `Cmd+F`: Focus search field (handled by .searchable)
+/// - `Cmd+Shift+C`: Clean Batch (delete pending photos)
+/// - `Cmd+1-4`: Navigation between app screens
+/// - `Cmd+Shift+R`: Rescan
+///
+/// ## Review Mode Shortcuts (handled in DuplicateBrowserView)
+/// Selection:
+/// - `1-4`: Toggle selection on photo at index (no delay)
+/// - `A`: Keep All / Protect group
+/// - `U`: Unprotect group (only in protected view)
+///
+/// Navigation:
+/// - `Enter`: Next group (navigation = confirmation)
+/// - `→` or `↓`: Next group
+/// - `←` or `↑`: Previous group
+///
+/// View Controls:
+/// - `Space`: Quick Look preview
+/// - `=`: Zoom in
+/// - `-`: Zoom out
+/// - `0`: Reset zoom/pan
+///
+/// Note: The `S` (Skip) shortcut was removed - navigation now acts as skip.
+/// The `Return` (Keep photo 1) shortcut was replaced by the toggle model.
 struct PhotoDedupCommands: Commands {
 
     // MARK: - Focused Values
 
     @FocusedValue(\.appState) var appState
+    @FocusedValue(\.cleanBatchAction) var cleanBatchAction
+    @FocusedValue(\.hasPendingDeletions) var hasPendingDeletions
 
     // MARK: - Commands Body
 
@@ -25,6 +51,9 @@ struct PhotoDedupCommands: Commands {
 
         // Edit menu - Find
         editMenuCommands
+
+        // Photo menu for batch operations
+        photoMenuCommands
     }
 
     // MARK: - View Menu
@@ -58,6 +87,19 @@ struct PhotoDedupCommands: Commands {
                 // This menu item provides discoverability for the Cmd+F shortcut
             }
             .keyboardShortcut("f", modifiers: .command)
+        }
+    }
+
+    // MARK: - Photo Menu
+
+    @CommandsBuilder
+    private var photoMenuCommands: some Commands {
+        CommandMenu("Photo") {
+            Button("Clean Batch") {
+                cleanBatchAction?()
+            }
+            .keyboardShortcut("c", modifiers: [.command, .shift])
+            .disabled(cleanBatchAction == nil || !(hasPendingDeletions ?? false))
         }
     }
 
@@ -124,4 +166,28 @@ extension FocusedValues {
         get { self[AppStateFocusKey.self] }
         set { self[AppStateFocusKey.self] = newValue }
     }
+
+    /// Action to trigger clean batch operation.
+    var cleanBatchAction: (() -> Void)? {
+        get { self[CleanBatchActionKey.self] }
+        set { self[CleanBatchActionKey.self] = newValue }
+    }
+
+    /// Whether there are pending deletions for clean batch.
+    var hasPendingDeletions: Bool? {
+        get { self[HasPendingDeletionsKey.self] }
+        set { self[HasPendingDeletionsKey.self] = newValue }
+    }
+}
+
+// MARK: - Clean Batch Focus Keys
+
+/// FocusedValueKey for the clean batch action.
+private struct CleanBatchActionKey: FocusedValueKey {
+    typealias Value = () -> Void
+}
+
+/// FocusedValueKey for pending deletions status.
+private struct HasPendingDeletionsKey: FocusedValueKey {
+    typealias Value = Bool
 }

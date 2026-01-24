@@ -91,9 +91,13 @@ struct ResultsSummaryView: View {
 
     @ViewBuilder
     private func statCardsSection(appState: AppState, groups: [GroupInfo]) -> some View {
-        // Count groups by mode
-        let easyGroups = groups.filter { $0.group.mode == .exact }
-        let similarGroups = groups.filter { $0.group.mode == .full }
+        // Count groups by mode, excluding protected groups
+        let easyGroups = groups.filter { $0.group.mode == .exact && !$0.isProtected }
+        let similarGroups = groups.filter { $0.group.mode == .full && !$0.isProtected }
+
+        // Count protected groups (for display in confirmation)
+        let protectedEasyCount = groups.filter { $0.group.mode == .exact && $0.isProtected }.count
+        let protectedSimilarCount = groups.filter { $0.group.mode == .full && $0.isProtected }.count
 
         // Easy: count photos that can be deleted (total - 1 per group)
         let easyPhotoCount = easyGroups.reduce(0) { $0 + max(0, $1.photos.count - 1) }
@@ -131,7 +135,11 @@ struct ResultsSummaryView: View {
                 }
                 Button("Cancel", role: .cancel) { }
             } message: {
-                Text("Photos will be moved to the \"Recently Deleted\" folder in Photos. You have 30 days to recover them.")
+                if protectedEasyCount > 0 {
+                    Text("Photos will be moved to the \"Recently Deleted\" folder in Photos. You have 30 days to recover them.\n\n\(protectedEasyCount) protected group\(protectedEasyCount == 1 ? "" : "s") will be kept.")
+                } else {
+                    Text("Photos will be moved to the \"Recently Deleted\" folder in Photos. You have 30 days to recover them.")
+                }
             }
 
             // Similar photos card
@@ -160,7 +168,11 @@ struct ResultsSummaryView: View {
                 }
                 Button("Cancel", role: .cancel) { }
             } message: {
-                Text("Photos will be moved to the \"Recently Deleted\" folder in Photos. You have 30 days to recover them.")
+                if protectedSimilarCount > 0 {
+                    Text("Photos will be moved to the \"Recently Deleted\" folder in Photos. You have 30 days to recover them.\n\n\(protectedSimilarCount) protected group\(protectedSimilarCount == 1 ? "" : "s") will be kept.")
+                } else {
+                    Text("Photos will be moved to the \"Recently Deleted\" folder in Photos. You have 30 days to recover them.")
+                }
             }
         }
     }

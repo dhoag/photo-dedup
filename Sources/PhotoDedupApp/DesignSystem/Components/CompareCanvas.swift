@@ -43,9 +43,20 @@ struct ComparePhotoItem: Identifiable, Equatable {
     let id: String
     let image: NSImage?
     let metadata: PhotoMetadata?
-    let isKeeper: Bool
+
+    /// Whether this photo is the algorithm's recommended keeper.
+    let isRecommended: Bool
+
+    /// Whether this photo is currently selected (will be kept).
+    /// Photos that are not selected will be deleted.
+    let isSelected: Bool
+
     /// Keyboard shortcut number (1-4)
     let shortcutNumber: Int
+
+    /// Legacy property for backward compatibility.
+    /// Deprecated: Use `isRecommended` instead.
+    var isKeeper: Bool { isRecommended }
 }
 
 // MARK: - CompareCanvas
@@ -73,16 +84,39 @@ struct CompareCanvas: View {
     /// Called when a photo is double-tapped (passes photo ID)
     var onDoubleTap: ((String) -> Void)?
 
+    /// Called when a photo's selection is toggled (passes photo ID)
+    var onToggleSelection: ((String) -> Void)?
+
+    /// Whether the group is protected (read-only mode).
+    /// When true, all photos are shown at full brightness and selection changes are ignored.
+    var isProtectedGroup: Bool = false
+
     // MARK: - State
 
     @State private var hoveredPhotoId: String?
 
+    /// Task for delayed single-click toggle (keyed by photo ID)
+    @State private var pendingToggleTask: Task<Void, Never>?
+
+    /// Photo ID for pending toggle (to cancel if double-click occurs)
+    @State private var pendingTogglePhotoId: String?
+
+    /// Click delay duration for single vs double click disambiguation (250ms)
+    private let clickDelayMs: UInt64 = 250_000_000 // nanoseconds
+
     // MARK: - Initialization
 
     /// Creates a CompareCanvas with an array of photos.
-    init(photos: [ComparePhotoItem], onDoubleTap: ((String) -> Void)? = nil) {
+    init(
+        photos: [ComparePhotoItem],
+        onDoubleTap: ((String) -> Void)? = nil,
+        onToggleSelection: ((String) -> Void)? = nil,
+        isProtectedGroup: Bool = false
+    ) {
         self.photos = photos
         self.onDoubleTap = onDoubleTap
+        self.onToggleSelection = onToggleSelection
+        self.isProtectedGroup = isProtectedGroup
     }
 
     /// Legacy initializer for backward compatibility (2 photos only).
@@ -98,14 +132,16 @@ struct CompareCanvas: View {
                 id: "left",
                 image: leftImage,
                 metadata: metaLeft,
-                isKeeper: recommendation == .left,
+                isRecommended: recommendation == .left,
+                isSelected: true,
                 shortcutNumber: 1
             ),
             ComparePhotoItem(
                 id: "right",
                 image: rightImage,
                 metadata: metaRight,
-                isKeeper: recommendation == .right,
+                isRecommended: recommendation == .right,
+                isSelected: true,
                 shortcutNumber: 2
             )
         ]
@@ -176,16 +212,23 @@ struct CompareCanvas: View {
                 // Image
                 imageView(image: photo.image)
 
-                // Overlays
+                // Deselected overlay (when photo is not selected) - skip for protected groups
+                if !photo.isSelected && !isProtectedGroup {
+                    DeselectedOverlay()
+                }
+
+                // Badges overlay (always on top)
                 VStack {
                     HStack {
-                        // Shortcut badge (top-left)
-                        shortcutBadge(number: photo.shortcutNumber)
+                        // Shortcut badge (top-left) - hide for protected groups
+                        if !isProtectedGroup {
+                            shortcutBadge(number: photo.shortcutNumber)
+                        }
 
                         Spacer()
 
-                        // Recommendation badge (top-right)
-                        if photo.isKeeper {
+                        // Recommendation badge (top-right) - visible regardless of selection and protection
+                        if photo.isRecommended {
                             recommendationBadge
                         }
                     }
@@ -197,9 +240,9 @@ struct CompareCanvas: View {
             .overlay(
                 RoundedRectangle(cornerRadius: DesignTokens.Radius.sm)
                     .stroke(
-                        photo.isKeeper
+                        photo.isRecommended
                             ? DesignTokens.Colors.successMuted
-                            : (isHovered ? DesignTokens.Colors.accent : Color.clear),
+                            : (isHovered && !isProtectedGroup ? DesignTokens.Colors.accent : Color.clear),
                         lineWidth: 2
                     )
             )
@@ -210,13 +253,28 @@ struct CompareCanvas: View {
             }
         }
         .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(accessibilityLabel(for: photo))
+        .accessibilityValue(photo.isSelected ? "Selected, will be kept" : "Deselected, will be deleted")
+        .accessibilityHint(isProtectedGroup ? "Group is protected. Unprotect to change selection." : "Double-tap to zoom, tap or press \(photo.shortcutNumber) to toggle selection")
+        .accessibilityAddTraits(.isButton)
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.15)) {
                 hoveredPhotoId = hovering ? photo.id : nil
             }
         }
         .onTapGesture(count: 2) {
+            // Double-click: Cancel any pending toggle and zoom
+            cancelPendingToggle()
             onDoubleTap?(photo.id)
+        }
+        .onTapGesture(count: 1) {
+            // Single click: Start delayed toggle (allows double-click to cancel)
+            // Ignore selection changes for protected groups
+            if !isProtectedGroup {
+                startDelayedToggle(for: photo.id)
+            }
         }
     }
 
@@ -305,6 +363,62 @@ struct CompareCanvas: View {
         }
     }
 
+    // MARK: - Accessibility
+
+    /// Generates an accessibility label for a photo panel.
+    private func accessibilityLabel(for photo: ComparePhotoItem) -> String {
+        var label = "Photo \(photo.shortcutNumber)"
+
+        if photo.isRecommended {
+            label += ", recommended"
+        }
+
+        if let metadata = photo.metadata {
+            label += ", \(metadata.resolution), \(metadata.formattedFileSize)"
+        }
+
+        return label
+    }
+
+    // MARK: - Click Delay Handling
+
+    /// Starts a delayed toggle for the given photo ID.
+    /// The toggle fires after 250ms unless cancelled by a double-click.
+    private func startDelayedToggle(for photoId: String) {
+        // Cancel any existing pending toggle
+        cancelPendingToggle()
+
+        // Store the photo ID for tracking
+        pendingTogglePhotoId = photoId
+
+        // Start a new delayed task
+        pendingToggleTask = Task {
+            do {
+                // Wait for the click delay duration
+                try await Task.sleep(nanoseconds: clickDelayMs)
+
+                // If not cancelled, execute the toggle on main thread
+                await MainActor.run {
+                    // Verify we're still targeting the same photo
+                    if pendingTogglePhotoId == photoId {
+                        onToggleSelection?(photoId)
+                        pendingTogglePhotoId = nil
+                    }
+                }
+            } catch {
+                // Task was cancelled (likely due to double-click)
+            }
+        }
+    }
+
+    /// Cancels any pending toggle operation.
+    /// Called when double-click is detected before the delay expires.
+    private func cancelPendingToggle() {
+        pendingToggleTask?.cancel()
+        pendingToggleTask = nil
+        pendingTogglePhotoId = nil
+    }
+
 }
 
 // MARK: - Preview
@@ -336,28 +450,32 @@ struct CompareCanvas: View {
             id: "1",
             image: nil,
             metadata: PhotoMetadata(resolution: "4032 x 3024", fileSize: 4_500_000, date: Date()),
-            isKeeper: true,
+            isRecommended: true,
+            isSelected: true,
             shortcutNumber: 1
         ),
         ComparePhotoItem(
             id: "2",
             image: nil,
             metadata: PhotoMetadata(resolution: "3024 x 3024", fileSize: 2_100_000, date: Date()),
-            isKeeper: false,
+            isRecommended: false,
+            isSelected: true,
             shortcutNumber: 2
         ),
         ComparePhotoItem(
             id: "3",
             image: nil,
             metadata: PhotoMetadata(resolution: "2048 x 1536", fileSize: 1_800_000, date: Date()),
-            isKeeper: false,
+            isRecommended: false,
+            isSelected: false,
             shortcutNumber: 3
         ),
         ComparePhotoItem(
             id: "4",
             image: nil,
             metadata: PhotoMetadata(resolution: "1920 x 1080", fileSize: 1_200_000, date: Date()),
-            isKeeper: false,
+            isRecommended: false,
+            isSelected: false,
             shortcutNumber: 4
         )
     ])

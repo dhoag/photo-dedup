@@ -5,6 +5,20 @@ import UniformTypeIdentifiers
 import OSLog
 import PhotoDedupCore
 
+// MARK: - Review Status
+
+/// Represents the review workflow state for a duplicate group
+enum ReviewStatus: String, Codable, CaseIterable {
+    /// Group has not been reviewed yet
+    case unreviewed
+
+    /// Group was explicitly skipped by the user
+    case skipped
+
+    /// Group has been reviewed and a selection was confirmed
+    case reviewed
+}
+
 // MARK: - Photo Info
 
 /// Extended photo information for display in the UI.
@@ -68,10 +82,23 @@ struct GroupInfo: Identifiable, Equatable {
     /// The photos in this group.
     var photos: [PhotoInfo]
 
-    /// Whether this group has been reviewed.
-    var isReviewed: Bool
+    /// The review workflow status for this group.
+    var reviewStatus: ReviewStatus
+
+    /// Set of photo IDs that are currently selected (all selected by default).
+    var selectedPhotoIds: Set<String>
 
     var id: Int64 { group.groupId }
+
+    /// Whether this group has been reviewed (convenience for existing code paths).
+    var isReviewed: Bool {
+        reviewStatus == .reviewed
+    }
+
+    /// Whether this group is protected (derived from the group's protectionStatus).
+    var isProtected: Bool {
+        group.protectionStatus == .protected
+    }
 
     /// The keeper photo.
     var keeper: PhotoInfo? {
@@ -83,9 +110,33 @@ struct GroupInfo: Identifiable, Equatable {
         photos.filter { $0.markedForDeletion }
     }
 
+    /// Photos that are deselected (not in selectedPhotoIds).
+    var deselectedPhotos: [PhotoInfo] {
+        photos.filter { !selectedPhotoIds.contains($0.id) }
+    }
+
     /// Total size to be freed.
     var totalDeletionSize: Int64 {
         photosToDelete.compactMap { $0.photo.fileSize }.reduce(0, +)
+    }
+
+    /// Initializes a GroupInfo with default values.
+    /// - Parameters:
+    ///   - group: The underlying DuplicateGroup model.
+    ///   - photos: The photos in this group.
+    ///   - reviewStatus: The review status (defaults to .unreviewed).
+    ///   - selectedPhotoIds: The selected photo IDs (defaults to all photos).
+    init(
+        group: DuplicateGroup,
+        photos: [PhotoInfo],
+        reviewStatus: ReviewStatus = .unreviewed,
+        selectedPhotoIds: Set<String>? = nil
+    ) {
+        self.group = group
+        self.photos = photos
+        self.reviewStatus = reviewStatus
+        // Default to all photos selected if not specified
+        self.selectedPhotoIds = selectedPhotoIds ?? Set(photos.map { $0.id })
     }
 }
 
@@ -146,6 +197,9 @@ final class DuplicatesViewModel {
 
     /// Whether a deletion is in progress.
     private(set) var isDeletingInProgress: Bool = false
+
+    /// Navigation lock to prevent concurrent auto-saves.
+    private var isNavigationLocked: Bool = false
 
     /// Whether we're loading data.
     private(set) var isLoading: Bool = false
@@ -286,6 +340,65 @@ final class DuplicatesViewModel {
         ByteCountFormatter.string(fromByteCount: totalDeletionSize, countStyle: .file)
     }
 
+    // MARK: - Pending Batch Deletion Stats
+
+    /// Count of deselected photos in reviewed groups pending batch deletion.
+    /// Only counts photos from groups with `.reviewed` status that are not protected.
+    var pendingDeletionCount: Int {
+        groups
+            .filter { $0.reviewStatus == .reviewed && !$0.isProtected }
+            .reduce(0) { $0 + $1.deselectedPhotos.count }
+    }
+
+    /// Total size in bytes of photos pending batch deletion.
+    /// Only sums sizes from deselected photos in groups with `.reviewed` status that are not protected.
+    var pendingDeletionSize: Int64 {
+        groups
+            .filter { $0.reviewStatus == .reviewed && !$0.isProtected }
+            .flatMap { $0.deselectedPhotos }
+            .compactMap { $0.photo.fileSize }
+            .reduce(0, +)
+    }
+
+    /// Formatted string for pending deletion size (e.g., "1.2 GB").
+    var formattedPendingDeletionSize: String {
+        ByteCountFormatter.string(fromByteCount: pendingDeletionSize, countStyle: .file)
+    }
+
+    /// Whether Photos.app has write permission for deletion operations.
+    var hasPhotosWritePermission: Bool {
+        photoLibrary.isAuthorized
+    }
+
+    /// Whether a permission request dialog is showing.
+    var showPermissionRequest = false
+
+    /// Requests Photos.app write permission if not already granted.
+    ///
+    /// - Returns: True if permission is granted or was already granted.
+    @MainActor
+    func requestPhotosPermission() async -> Bool {
+        if hasPhotosWritePermission {
+            return true
+        }
+
+        do {
+            try await photoLibrary.requestAuthorization()
+            return true
+        } catch {
+            // Permission denied or restricted
+            showPermissionRequest = true
+            return false
+        }
+    }
+
+    /// Opens System Settings to the Photos privacy section.
+    func openPhotosPrivacySettings() {
+        if let url = PhotoLibraryError.systemSettingsURL {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     /// Index of the currently selected group.
     var selectedGroupIndex: Int? {
         guard let id = selectedGroupId else { return nil }
@@ -355,10 +468,34 @@ final class DuplicatesViewModel {
                     return (p1.photo.qualityScore ?? 0) > (p2.photo.qualityScore ?? 0)
                 }
 
+                // Load persisted review status from database
+                let persistedReviewStatusString = try database.fetchGroupReviewStatus(groupId: group.groupId)
+                let reviewStatus: ReviewStatus
+                switch persistedReviewStatusString {
+                case "reviewed":
+                    reviewStatus = .reviewed
+                    reviewedGroupIds.insert(group.groupId) // Keep in sync
+                case "skipped":
+                    reviewStatus = .skipped
+                default:
+                    reviewStatus = .unreviewed
+                }
+
+                // Load persisted selected photo IDs from database
+                let persistedSelectedPhotoIds = try database.fetchGroupSelectedPhotos(groupId: group.groupId)
+                let selectedPhotoIds: Set<String>
+                if let persisted = persistedSelectedPhotoIds, !persisted.isEmpty {
+                    selectedPhotoIds = Set(persisted)
+                } else {
+                    // Default: all photos selected (new group or legacy)
+                    selectedPhotoIds = Set(photoInfos.map { $0.id })
+                }
+
                 let groupInfo = GroupInfo(
                     group: group,
                     photos: photoInfos,
-                    isReviewed: reviewedGroupIds.contains(group.groupId)
+                    reviewStatus: reviewStatus,
+                    selectedPhotoIds: selectedPhotoIds
                 )
                 groupInfos.append(groupInfo)
             }
@@ -604,6 +741,66 @@ final class DuplicatesViewModel {
 
     // MARK: - Group Navigation
 
+    /// Saves the current group's state based on selection changes.
+    ///
+    /// This method implements auto-save on navigation:
+    /// - If the group is protected, no changes are made.
+    /// - If any photos have been deselected, the group is marked as `.reviewed`.
+    /// - If no changes from default (all selected), the group is marked as `.skipped`.
+    ///
+    /// - Returns: `true` if save succeeded, `false` if navigation is locked.
+    @discardableResult
+    func saveCurrentGroupState() -> Bool {
+        // Prevent concurrent saves
+        guard !isNavigationLocked else { return false }
+
+        guard let groupId = selectedGroupId,
+              let groupIndex = groups.firstIndex(where: { $0.id == groupId }) else {
+            return true
+        }
+
+        let group = groups[groupIndex]
+
+        // Protected groups are never auto-modified
+        guard group.group.protectionStatus != .protected else {
+            return true
+        }
+
+        // Already reviewed or skipped - don't re-process
+        guard group.reviewStatus == .unreviewed else {
+            return true
+        }
+
+        isNavigationLocked = true
+
+        // Check if any photos have been deselected from the default (all selected)
+        let allPhotoIds = Set(group.photos.map { $0.id })
+        let hasDeselections = group.selectedPhotoIds != allPhotoIds
+
+        let newStatus: ReviewStatus
+        if hasDeselections {
+            // User made selections - mark as reviewed
+            newStatus = .reviewed
+            reviewedGroupIds.insert(groupId)
+        } else {
+            // No changes from default - mark as skipped
+            newStatus = .skipped
+        }
+
+        // Update local state
+        groups[groupIndex].reviewStatus = newStatus
+
+        // Persist review status to database
+        do {
+            try database.updateGroupReviewStatus(groupId: groupId, reviewStatus: newStatus.rawValue)
+        } catch {
+            handleError(error)
+        }
+
+        isNavigationLocked = false
+        return true
+    }
+
     /// Confirms the current group and moves to the next.
     func confirmGroup() {
         guard let id = selectedGroupId else { return }
@@ -613,7 +810,7 @@ final class DuplicatesViewModel {
 
         // Update group info
         if let index = groups.firstIndex(where: { $0.id == id }) {
-            groups[index].isReviewed = true
+            groups[index].reviewStatus = .reviewed
         }
 
         // Move to next group
@@ -625,6 +822,9 @@ final class DuplicatesViewModel {
         guard let id = selectedGroupId,
               let index = groups.firstIndex(where: { $0.id == id }) else { return }
 
+        // Mark as skipped
+        groups[index].reviewStatus = .skipped
+
         // Clear deletion marks for this group
         for photoIndex in groups[index].photos.indices {
             groups[index].photos[photoIndex].markedForDeletion = false
@@ -635,23 +835,39 @@ final class DuplicatesViewModel {
     }
 
     /// Moves to the next group in the list.
+    ///
+    /// Auto-saves the current group's state before navigating.
     func moveToNextGroup() {
         guard let currentIndex = selectedGroupIndex,
               currentIndex < groups.count - 1 else { return }
+
+        // Auto-save current group state before navigation
+        saveCurrentGroupState()
 
         selectedGroupId = groups[currentIndex + 1].id
     }
 
     /// Moves to the previous group in the list.
+    ///
+    /// Auto-saves the current group's state before navigating.
     func moveToPreviousGroup() {
         guard let currentIndex = selectedGroupIndex,
               currentIndex > 0 else { return }
+
+        // Auto-save current group state before navigation
+        saveCurrentGroupState()
 
         selectedGroupId = groups[currentIndex - 1].id
     }
 
     /// Selects a group by ID.
+    ///
+    /// Auto-saves the current group's state before switching to a different group.
     func selectGroup(_ groupId: Int64) {
+        // Only auto-save if we're switching to a different group
+        if selectedGroupId != nil && selectedGroupId != groupId {
+            saveCurrentGroupState()
+        }
         selectedGroupId = groupId
     }
 
@@ -686,6 +902,184 @@ final class DuplicatesViewModel {
 
         let photoId = groups[groupIndex].photos[index - 1].id
         swapKeeper(to: photoId)
+    }
+
+    // MARK: - Selection Toggle
+
+    /// Toggles the selection state of a photo in the current group.
+    ///
+    /// If the photo is selected, it will be deselected. If deselected, it will be selected.
+    /// Prevents deselecting the last remaining selected photo to ensure at least one stays selected.
+    ///
+    /// - Parameter photoId: The ID of the photo to toggle.
+    func togglePhotoSelection(_ photoId: String) {
+        guard let groupId = selectedGroupId,
+              let groupIndex = groups.firstIndex(where: { $0.id == groupId }) else { return }
+
+        // Don't allow toggling in protected groups
+        guard groups[groupIndex].group.protectionStatus != .protected else { return }
+
+        var currentSelection = groups[groupIndex].selectedPhotoIds
+        let wasDeselecting = currentSelection.contains(photoId)
+
+        if wasDeselecting {
+            // Attempting to deselect - check if this is the last selected photo
+            if currentSelection.count <= 1 {
+                // Cannot deselect the last photo - at least one must remain selected
+                return
+            }
+            currentSelection.remove(photoId)
+        } else {
+            // Selecting a previously deselected photo
+            currentSelection.insert(photoId)
+        }
+
+        // Update local selection state
+        groups[groupIndex].selectedPhotoIds = currentSelection
+
+        // Check if any photos are now deselected (marked for deletion)
+        let allPhotoIds = Set(groups[groupIndex].photos.map { $0.id })
+        let hasDeselections = currentSelection != allPhotoIds
+
+        // Update review status: if any photo is deselected, group is "reviewed"
+        let newStatus: ReviewStatus = hasDeselections ? .reviewed : .skipped
+        if groups[groupIndex].reviewStatus != newStatus {
+            groups[groupIndex].reviewStatus = newStatus
+
+            // Update reviewedGroupIds tracking
+            if newStatus == .reviewed {
+                reviewedGroupIds.insert(groupId)
+            } else {
+                reviewedGroupIds.remove(groupId)
+            }
+
+            // Persist review status to database
+            do {
+                try database.updateGroupReviewStatus(groupId: groupId, reviewStatus: newStatus.rawValue)
+            } catch {
+                handleError(error)
+            }
+        }
+
+        // Persist selection to database
+        do {
+            try database.updateGroupSelectedPhotos(
+                groupId: groupId,
+                photoIds: Array(currentSelection)
+            )
+        } catch {
+            handleError(error)
+        }
+    }
+
+    /// Toggles selection for a photo by index (1-based for keyboard shortcuts).
+    ///
+    /// - Parameter index: The 1-based index of the photo to toggle.
+    func togglePhotoSelectionByIndex(_ index: Int) {
+        guard let groupId = selectedGroupId,
+              let groupIndex = groups.firstIndex(where: { $0.id == groupId }),
+              index > 0,
+              index <= groups[groupIndex].photos.count else { return }
+
+        let photoId = groups[groupIndex].photos[index - 1].id
+        togglePhotoSelection(photoId)
+    }
+
+    // MARK: - Group Protection
+
+    /// Protects a duplicate group by marking it as "Keep All".
+    ///
+    /// This method:
+    /// - Sets the group's `protectionStatus` to `.protected`
+    /// - Saves all photo IDs to the `protected_photos` table
+    /// - Updates the database group protection status
+    /// - Moves to the next group after protection
+    ///
+    /// - Parameter groupId: The ID of the group to protect.
+    func protectGroup(_ groupId: Int64) {
+        guard let groupIndex = groups.firstIndex(where: { $0.id == groupId }) else { return }
+
+        // Get all photo IDs in the group
+        let photoIds = groups[groupIndex].photos.map { $0.id }
+        let allPhotoIdsSet = Set(photoIds)
+
+        do {
+            // Save photo IDs to protected_photos table
+            try database.saveProtectedPhotos(photoIds)
+
+            // Update group protection status in database
+            try database.updateGroupProtectionStatus(groupId: groupId, status: .protected)
+
+            // Reset selection to "all selected" and persist (protected = keep all)
+            try database.updateGroupSelectedPhotos(groupId: groupId, photoIds: photoIds)
+
+            // Update local state - create a new group with:
+            // - protection status = .protected
+            // - reviewStatus reset to .unreviewed (protected groups aren't "reviewed")
+            // - selectedPhotoIds reset to all photos (keep all)
+            var updatedGroup = groups[groupIndex].group
+            updatedGroup.protectionStatus = .protected
+            groups[groupIndex] = GroupInfo(
+                group: updatedGroup,
+                photos: groups[groupIndex].photos,
+                reviewStatus: .unreviewed,
+                selectedPhotoIds: allPhotoIdsSet
+            )
+
+            // Remove from reviewedGroupIds since it's now protected
+            reviewedGroupIds.remove(groupId)
+
+            // Move to next group after protection
+            moveToNextGroup()
+
+        } catch {
+            handleError(error)
+        }
+    }
+
+    /// Unprotects a duplicate group, removing its "Keep All" protection.
+    ///
+    /// This method:
+    /// - Sets the group's `protectionStatus` to `.none`
+    /// - Sets the group's `reviewStatus` to `.unreviewed`
+    /// - Removes photo IDs from the `protected_photos` table
+    /// - Updates the database group protection status
+    /// - The group returns to its original category (Easy/Similar via `mode` field)
+    ///
+    /// - Parameter groupId: The ID of the group to unprotect.
+    func unprotectGroup(_ groupId: Int64) {
+        guard let groupIndex = groups.firstIndex(where: { $0.id == groupId }) else { return }
+
+        // Get all photo IDs in the group
+        let photoIds = groups[groupIndex].photos.map { $0.id }
+
+        do {
+            // Remove photo IDs from protected_photos table
+            try database.removeProtectedPhotos(photoIds)
+
+            // Update group protection status in database
+            try database.updateGroupProtectionStatus(groupId: groupId, status: .none)
+
+            // Update local state - create a new group with updated protection status
+            var updatedGroup = groups[groupIndex].group
+            updatedGroup.protectionStatus = .none
+
+            // Reset to all photos selected (default state)
+            let allPhotoIds = Set(groups[groupIndex].photos.map { $0.id })
+
+            groups[groupIndex] = GroupInfo(
+                group: updatedGroup,
+                photos: groups[groupIndex].photos,
+                reviewStatus: .unreviewed,  // Reset to unreviewed
+                selectedPhotoIds: allPhotoIds  // Reset to all selected
+            )
+
+            // Remove from reviewed set if it was there
+            reviewedGroupIds.remove(groupId)
+
+        } catch {
+            handleError(error)
+        }
     }
 
     // MARK: - Deletion
@@ -1083,6 +1477,165 @@ final class DuplicatesViewModel {
         } else {
             // We were at the end, select the previous (now last) group
             selectedGroupId = groups[groupIndex - 1].id
+        }
+    }
+
+    // MARK: - Clean Batch Operations
+
+    /// Collects photos pending deletion from reviewed groups.
+    ///
+    /// Only includes deselected photos from groups with `.reviewed` status that are not protected.
+    /// Protected and skipped groups are excluded.
+    ///
+    /// - Returns: Array of tuples containing group ID and photos to delete.
+    func collectPendingDeletions() -> [(groupId: Int64, photos: [PhotoInfo])] {
+        groups
+            .filter { $0.reviewStatus == .reviewed && !$0.isProtected }
+            .compactMap { group -> (groupId: Int64, photos: [PhotoInfo])? in
+                let deselected = group.deselectedPhotos
+                guard !deselected.isEmpty else { return nil }
+                return (groupId: group.id, photos: deselected)
+            }
+    }
+
+    /// Executes batch deletion using the Photos.app API.
+    ///
+    /// - Parameter deletions: Array of tuples containing group ID and photos to delete.
+    /// - Returns: CleanupResult indicating success or cancellation.
+    /// - Throws: PhotoLibraryError if deletion fails.
+    private func executeCleanBatch(_ deletions: [(groupId: Int64, photos: [PhotoInfo])]) async throws -> CleanupResult {
+        // Flatten all photos to delete
+        var allPhotosToDelete: [PhotoInfo] = []
+        var totalDeletionSize: Int64 = 0
+        var photoToGroupMap: [String: Int64] = [:]
+
+        for (groupId, photos) in deletions {
+            allPhotosToDelete.append(contentsOf: photos)
+            for photo in photos {
+                totalDeletionSize += photo.photo.fileSize ?? 0
+                photoToGroupMap[photo.id] = groupId
+            }
+        }
+
+        guard !allPhotosToDelete.isEmpty else {
+            return CleanupResult(photosDeleted: 0, sizeFreed: 0, wasLastGroup: groups.isEmpty)
+        }
+
+        // Fetch assets for photos
+        let photoIds = allPhotosToDelete.map { $0.id }
+        let fetchedAssets = photoLibrary.fetchAssets(identifiers: photoIds)
+
+        // Collect assets and log entries
+        var assetsToDelete: [PHAsset] = []
+        var deletionEntries: [DeletionLogEntry] = []
+
+        for photo in allPhotosToDelete {
+            // Use fetched asset (photo.asset may be nil if not loaded)
+            let asset = fetchedAssets[photo.id] ?? photo.asset
+            if let asset = asset, let groupId = photoToGroupMap[photo.id] {
+                assetsToDelete.append(asset)
+                deletionEntries.append(DeletionLogEntry(
+                    photoId: photo.id,
+                    groupId: groupId,
+                    fileSize: photo.photo.fileSize ?? 0
+                ))
+            }
+        }
+
+        // Call Photos API - shows system confirmation dialog
+        try await photoLibrary.deletePhotos(assetsToDelete)
+
+        // User confirmed - log deletions
+        try database.saveDeletionLogEntries(deletionEntries)
+
+        // Clean up database
+        let deletedPhotoIds = deletionEntries.map { $0.photoId }
+        try database.deleteGroupMembers(photoIds: deletedPhotoIds)
+        try database.cleanupSingleMemberGroups()
+
+        // Calculate actual deleted size from entries (only photos with valid assets)
+        let actualSizeFreed = deletionEntries.reduce(Int64(0)) { $0 + $1.fileSize }
+
+        return CleanupResult(
+            photosDeleted: assetsToDelete.count,
+            sizeFreed: actualSizeFreed,
+            wasLastGroup: false // Will be updated by cleanupAfterBatch
+        )
+    }
+
+    /// Cleans up UI state after a batch deletion.
+    ///
+    /// - Parameter deletedGroupIds: Set of group IDs that were cleaned.
+    private func cleanupAfterBatch(_ deletedGroupIds: Set<Int64>) {
+        // Remove cleaned groups from UI
+        groups.removeAll { deletedGroupIds.contains($0.id) }
+
+        // Reset reviewedGroupIds for cleaned groups
+        for groupId in deletedGroupIds {
+            reviewedGroupIds.remove(groupId)
+        }
+
+        // Update selection if needed
+        if let currentId = selectedGroupId, !groups.contains(where: { $0.id == currentId }) {
+            selectedGroupId = groups.first?.id
+        }
+    }
+
+    /// Executes a batch deletion of all photos pending in reviewed groups.
+    ///
+    /// This method:
+    /// 1. Collects deselected photos from reviewed groups
+    /// 2. Calls Photos.app deletion API (shows system confirmation)
+    /// 3. Logs deletions to database
+    /// 4. Removes cleaned groups from UI
+    ///
+    /// - Returns: CleanupResult with count and size deleted, or cancelled if user cancelled.
+    func cleanBatch() async -> CleanupResult {
+        // Prevent reentrant calls
+        guard !isDeletingInProgress else {
+            return .cancelled
+        }
+
+        // Collect pending deletions
+        let deletions = collectPendingDeletions()
+
+        guard !deletions.isEmpty else {
+            return CleanupResult(photosDeleted: 0, sizeFreed: 0, wasLastGroup: groups.isEmpty)
+        }
+
+        let groupIdsToClean = Set(deletions.map { $0.groupId })
+        let willBeLastGroups = groupIdsToClean.count == groups.count
+
+        isDeletingInProgress = true
+
+        do {
+            // Execute deletion
+            var result = try await executeCleanBatch(deletions)
+
+            // Clean up UI state
+            cleanupAfterBatch(groupIdsToClean)
+
+            // Update wasLastGroup based on remaining groups
+            result = CleanupResult(
+                photosDeleted: result.photosDeleted,
+                sizeFreed: result.sizeFreed,
+                wasLastGroup: groups.isEmpty || willBeLastGroups,
+                wasCancelled: false
+            )
+
+            isDeletingInProgress = false
+            return result
+
+        } catch PhotoLibraryError.deletionCancelled {
+            // User cancelled - no state changes
+            isDeletingInProgress = false
+            return .cancelled
+
+        } catch {
+            // Real error occurred - show error to user
+            isDeletingInProgress = false
+            handleError(error)
+            return .cancelled
         }
     }
 

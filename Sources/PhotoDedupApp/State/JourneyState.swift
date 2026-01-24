@@ -44,10 +44,14 @@ enum DuplicateCategory: String, Codable, CaseIterable {
     /// Visually similar photos
     case similar
 
+    /// Protected groups (user has marked as protected)
+    case protected
+
     var displayName: String {
         switch self {
         case .easy: return "Easy Duplicates"
         case .similar: return "Similar Photos"
+        case .protected: return "Protected"
         }
     }
 }
@@ -75,6 +79,11 @@ final class JourneyStateManager {
 
     /// Whether there are prior scan results available (persisted across sessions)
     private(set) var hasPriorScanResults: Bool = false
+
+    // MARK: - Protection State
+
+    /// Number of protected duplicate groups (persisted across sessions)
+    private(set) var protectedGroupCount: Int = 0
 
     // MARK: - UI State
 
@@ -109,6 +118,7 @@ final class JourneyStateManager {
         static let sidebarVisible = "journeyState.sidebarVisible"
         static let inspectorVisible = "journeyState.inspectorVisible"
         static let hasPriorScanResults = "journeyState.hasPriorScanResults"
+        static let protectedGroupCount = "journeyState.protectedGroupCount"
     }
 
     // MARK: - Initialization
@@ -198,6 +208,33 @@ final class JourneyStateManager {
         saveState()
     }
 
+    // MARK: - Protection State Updates
+
+    /// Updates the protected group count when a group is protected.
+    func incrementProtectedGroupCount() {
+        protectedGroupCount += 1
+        saveState()
+    }
+
+    /// Updates the protected group count when a group is unprotected.
+    func decrementProtectedGroupCount() {
+        protectedGroupCount = max(0, protectedGroupCount - 1)
+        saveState()
+    }
+
+    /// Sets the protected group count directly.
+    /// - Parameter count: The new protected group count.
+    func setProtectedGroupCount(_ count: Int) {
+        protectedGroupCount = max(0, count)
+        saveState()
+    }
+
+    /// Refreshes the protected group count from the database.
+    func refreshProtectedGroupCount() {
+        protectedGroupCount = JourneyStateManager.loadProtectedGroupCountFromDatabase()
+        saveState()
+    }
+
     /// Marks that prior scan results exist in the database.
     /// Call this when groups are loaded from the database.
     func markPriorScanResultsExist() {
@@ -221,6 +258,20 @@ final class JourneyStateManager {
         }
     }
 
+    /// Loads the protected group count from the database.
+    /// Used during init to sync with actual database state.
+    private nonisolated static func loadProtectedGroupCountFromDatabase() -> Int {
+        do {
+            let database = DatabaseManager.shared
+            if !database.isOpen {
+                try database.open()
+            }
+            return try database.fetchProtectedGroupCount()
+        } catch {
+            return 0
+        }
+    }
+
     // MARK: - Persistence
 
     private func saveState() {
@@ -231,6 +282,7 @@ final class JourneyStateManager {
         defaults.set(sidebarVisible, forKey: UserDefaultsKeys.sidebarVisible)
         defaults.set(inspectorVisible, forKey: UserDefaultsKeys.inspectorVisible)
         defaults.set(hasPriorScanResults, forKey: UserDefaultsKeys.hasPriorScanResults)
+        defaults.set(protectedGroupCount, forKey: UserDefaultsKeys.protectedGroupCount)
 
         // Encode scan types
         let scanTypeRaws = scanTypes.map { $0.rawValue }
@@ -271,6 +323,11 @@ final class JourneyStateManager {
             }
         }
 
+        // Load protected group count - prefer database value over cached value
+        let cachedProtectedCount = defaults.integer(forKey: UserDefaultsKeys.protectedGroupCount)
+        let databaseProtectedCount = JourneyStateManager.loadProtectedGroupCountFromDatabase()
+        protectedGroupCount = databaseProtectedCount > 0 ? databaseProtectedCount : cachedProtectedCount
+
         // Load scan types
         if let scanTypeRaws = defaults.array(forKey: UserDefaultsKeys.scanTypes) as? [String] {
             scanTypes = Set(scanTypeRaws.compactMap { ScanType(rawValue: $0) })
@@ -292,6 +349,7 @@ final class JourneyStateManager {
     func resetState() {
         currentStage = .welcome
         hasPriorScanResults = false
+        protectedGroupCount = 0
         scanTypes = [.easy]
         currentCategory = nil
         sidebarVisible = true
@@ -306,5 +364,6 @@ final class JourneyStateManager {
         defaults.removeObject(forKey: UserDefaultsKeys.sidebarVisible)
         defaults.removeObject(forKey: UserDefaultsKeys.inspectorVisible)
         defaults.removeObject(forKey: UserDefaultsKeys.hasPriorScanResults)
+        defaults.removeObject(forKey: UserDefaultsKeys.protectedGroupCount)
     }
 }

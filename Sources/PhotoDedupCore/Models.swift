@@ -28,6 +28,17 @@ public enum ReviewAction: String, Codable {
     case skip
 }
 
+// MARK: - Protection Status
+
+/// Indicates whether a duplicate group is protected from deletion
+public enum ProtectionStatus: String, Codable, CaseIterable {
+    /// Default state - group can be processed normally
+    case none
+
+    /// Group is protected - all photos in this group are preserved
+    case protected
+}
+
 // MARK: - Photo
 
 /// Represents a photo in the library with its computed metadata
@@ -137,6 +148,9 @@ public struct DuplicateGroup: Identifiable, Equatable {
     /// When this group was created
     public let createdAt: Date
 
+    /// Protection status of this group
+    public var protectionStatus: ProtectionStatus
+
     /// Members of this group (transient, not stored in groups table)
     public var members: [GroupMember]
 
@@ -148,6 +162,7 @@ public struct DuplicateGroup: Identifiable, Equatable {
         similarity: Double? = nil,
         keeperId: String? = nil,
         createdAt: Date = Date(),
+        protectionStatus: ProtectionStatus = .none,
         members: [GroupMember] = []
     ) {
         self.groupId = groupId
@@ -155,6 +170,7 @@ public struct DuplicateGroup: Identifiable, Equatable {
         self.similarity = similarity
         self.keeperId = keeperId
         self.createdAt = createdAt
+        self.protectionStatus = protectionStatus
         self.members = members
     }
 
@@ -179,7 +195,7 @@ public struct DuplicateGroup: Identifiable, Equatable {
 extension DuplicateGroup: Codable {
     // Custom coding keys to handle the transient `members` property
     private enum CodingKeys: String, CodingKey {
-        case groupId, mode, similarity, keeperId, createdAt, members
+        case groupId, mode, similarity, keeperId, createdAt, protectionStatus, members
     }
 
     public init(from decoder: Decoder) throws {
@@ -189,6 +205,8 @@ extension DuplicateGroup: Codable {
         self.similarity = try container.decodeIfPresent(Double.self, forKey: .similarity)
         self.keeperId = try container.decodeIfPresent(String.self, forKey: .keeperId)
         self.createdAt = try container.decode(Date.self, forKey: .createdAt)
+        // Default to .none for backward compatibility with existing data
+        self.protectionStatus = try container.decodeIfPresent(ProtectionStatus.self, forKey: .protectionStatus) ?? .none
         self.members = try container.decodeIfPresent([GroupMember].self, forKey: .members) ?? []
     }
 
@@ -199,6 +217,7 @@ extension DuplicateGroup: Codable {
         try container.encodeIfPresent(similarity, forKey: .similarity)
         try container.encodeIfPresent(keeperId, forKey: .keeperId)
         try container.encode(createdAt, forKey: .createdAt)
+        try container.encode(protectionStatus, forKey: .protectionStatus)
         try container.encode(members, forKey: .members)
     }
 }
@@ -209,7 +228,7 @@ extension DuplicateGroup: FetchableRecord, PersistableRecord {
     public static var databaseTableName: String { "duplicate_groups" }
 
     public enum Columns: String, ColumnExpression {
-        case groupId, mode, similarity, keeperId, createdAt
+        case groupId, mode, similarity, keeperId, createdAt, protectionStatus
     }
 
     public init(row: Row) throws {
@@ -218,6 +237,9 @@ extension DuplicateGroup: FetchableRecord, PersistableRecord {
         self.similarity = row[Columns.similarity]
         self.keeperId = row[Columns.keeperId]
         self.createdAt = row[Columns.createdAt]
+        // Default to .none for backward compatibility with existing databases
+        let protectionStatusRaw: String? = row[Columns.protectionStatus]
+        self.protectionStatus = protectionStatusRaw.flatMap { ProtectionStatus(rawValue: $0) } ?? .none
         self.members = [] // Loaded separately via join
     }
 
@@ -227,6 +249,7 @@ extension DuplicateGroup: FetchableRecord, PersistableRecord {
         container[Columns.similarity] = similarity
         container[Columns.keeperId] = keeperId
         container[Columns.createdAt] = createdAt
+        container[Columns.protectionStatus] = protectionStatus.rawValue
         // members are stored in group_members table, not here
     }
 }

@@ -216,6 +216,34 @@ public final class DatabaseManager: @unchecked Sendable {
             }
         }
 
+        // Add protected_photos table and protection/selection columns to duplicate_groups
+        migrator.registerMigration("v7_addProtectionAndSelection") { db in
+            // Create protected_photos table
+            try db.create(table: "protected_photos") { t in
+                t.column("photoId", .text).primaryKey()
+                t.column("protectedAt", .datetime).notNull()
+            }
+
+            // Add protection_status column to duplicate_groups (default 'none')
+            try db.alter(table: "duplicate_groups") { t in
+                t.add(column: "protectionStatus", .text).notNull().defaults(to: "none")
+            }
+
+            // Add selected_photo_ids column to duplicate_groups (JSON array, nullable)
+            try db.alter(table: "duplicate_groups") { t in
+                t.add(column: "selectedPhotoIds", .text)
+            }
+        }
+
+        // Add review_status column to duplicate_groups for persisting review state
+        migrator.registerMigration("v8_addReviewStatus") { db in
+            // Add review_status column (default 'unreviewed')
+            // Values: 'unreviewed', 'skipped', 'reviewed'
+            try db.alter(table: "duplicate_groups") { t in
+                t.add(column: "reviewStatus", .text).notNull().defaults(to: "unreviewed")
+            }
+        }
+
         return migrator
     }
 }
@@ -872,5 +900,211 @@ public struct DatabaseStatistics: Equatable {
         self.duplicateGroupCount = duplicateGroupCount
         self.groupMemberCount = groupMemberCount
         self.deletionLogCount = deletionLogCount
+    }
+}
+
+// MARK: - Protected Photos Operations
+
+extension DatabaseManager {
+
+    /// Saves photo IDs to the protected_photos table.
+    /// - Parameter photoIds: The photo IDs to protect.
+    public func saveProtectedPhotos(_ photoIds: [String]) throws {
+        guard !photoIds.isEmpty else { return }
+        let db = try writer()
+        try db.write { db in
+            let now = Date()
+            for photoId in photoIds {
+                try db.execute(
+                    sql: """
+                        INSERT OR REPLACE INTO protected_photos (photoId, protectedAt)
+                        VALUES (?, ?)
+                    """,
+                    arguments: [photoId, now]
+                )
+            }
+        }
+    }
+
+    /// Removes photo IDs from the protected_photos table.
+    /// - Parameter photoIds: The photo IDs to unprotect.
+    public func removeProtectedPhotos(_ photoIds: [String]) throws {
+        guard !photoIds.isEmpty else { return }
+        let db = try writer()
+        try db.write { db in
+            let placeholders = photoIds.map { _ in "?" }.joined(separator: ", ")
+            try db.execute(
+                sql: "DELETE FROM protected_photos WHERE photoId IN (\(placeholders))",
+                arguments: StatementArguments(photoIds)
+            )
+        }
+    }
+
+    /// Fetches all protected photo IDs.
+    /// - Returns: A set of protected photo IDs.
+    public func fetchProtectedPhotoIds() throws -> Set<String> {
+        let db = try writer()
+        return try db.read { db in
+            let ids = try String.fetchAll(db, sql: "SELECT photoId FROM protected_photos")
+            return Set(ids)
+        }
+    }
+
+    /// Checks if a photo is protected.
+    /// - Parameter photoId: The photo ID to check.
+    /// - Returns: True if the photo is protected, false otherwise.
+    public func isPhotoProtected(_ photoId: String) throws -> Bool {
+        let db = try writer()
+        return try db.read { db in
+            let count = try Int.fetchOne(
+                db,
+                sql: "SELECT COUNT(*) FROM protected_photos WHERE photoId = ?",
+                arguments: [photoId]
+            )
+            return (count ?? 0) > 0
+        }
+    }
+
+    /// Returns the count of protected photos.
+    /// - Returns: The number of protected photos.
+    public func fetchProtectedPhotoCount() throws -> Int {
+        let db = try writer()
+        return try db.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM protected_photos") ?? 0
+        }
+    }
+}
+
+// MARK: - Group Protection and Selection Operations
+
+extension DatabaseManager {
+
+    /// Updates the protection status for a duplicate group.
+    /// - Parameters:
+    ///   - groupId: The group's ID.
+    ///   - status: The new protection status.
+    public func updateGroupProtectionStatus(groupId: Int64, status: ProtectionStatus) throws {
+        let db = try writer()
+        try db.write { db in
+            guard try DuplicateGroup.fetchOne(db, key: groupId) != nil else {
+                throw DatabaseError.groupNotFound(groupId)
+            }
+            try db.execute(
+                sql: "UPDATE duplicate_groups SET protectionStatus = ? WHERE groupId = ?",
+                arguments: [status.rawValue, groupId]
+            )
+        }
+    }
+
+    /// Updates the selected photo IDs for a duplicate group.
+    /// - Parameters:
+    ///   - groupId: The group's ID.
+    ///   - photoIds: The selected photo IDs (stored as JSON array).
+    public func updateGroupSelectedPhotos(groupId: Int64, photoIds: [String]?) throws {
+        let db = try writer()
+        try db.write { db in
+            guard try DuplicateGroup.fetchOne(db, key: groupId) != nil else {
+                throw DatabaseError.groupNotFound(groupId)
+            }
+
+            let jsonValue: String?
+            if let ids = photoIds {
+                let encoder = JSONEncoder()
+                let data = try encoder.encode(ids)
+                jsonValue = String(data: data, encoding: .utf8)
+            } else {
+                jsonValue = nil
+            }
+
+            try db.execute(
+                sql: "UPDATE duplicate_groups SET selectedPhotoIds = ? WHERE groupId = ?",
+                arguments: [jsonValue, groupId]
+            )
+        }
+    }
+
+    /// Fetches the selected photo IDs for a duplicate group.
+    /// - Parameter groupId: The group's ID.
+    /// - Returns: The selected photo IDs, or nil if not set.
+    public func fetchGroupSelectedPhotos(groupId: Int64) throws -> [String]? {
+        let db = try writer()
+        return try db.read { db in
+            let jsonString: String? = try String.fetchOne(
+                db,
+                sql: "SELECT selectedPhotoIds FROM duplicate_groups WHERE groupId = ?",
+                arguments: [groupId]
+            )
+
+            guard let json = jsonString,
+                  let data = json.data(using: .utf8) else { return nil }
+
+            let decoder = JSONDecoder()
+            return try? decoder.decode([String].self, from: data)
+        }
+    }
+
+    /// Updates the review status for a duplicate group.
+    /// - Parameters:
+    ///   - groupId: The group's ID.
+    ///   - reviewStatus: The new review status ('unreviewed', 'skipped', 'reviewed').
+    public func updateGroupReviewStatus(groupId: Int64, reviewStatus: String) throws {
+        let db = try writer()
+        try db.write { db in
+            guard try DuplicateGroup.fetchOne(db, key: groupId) != nil else {
+                throw DatabaseError.groupNotFound(groupId)
+            }
+            try db.execute(
+                sql: "UPDATE duplicate_groups SET reviewStatus = ? WHERE groupId = ?",
+                arguments: [reviewStatus, groupId]
+            )
+        }
+    }
+
+    /// Fetches the review status for a duplicate group.
+    /// - Parameter groupId: The group's ID.
+    /// - Returns: The review status string, or 'unreviewed' if not set.
+    public func fetchGroupReviewStatus(groupId: Int64) throws -> String {
+        let db = try writer()
+        return try db.read { db in
+            try String.fetchOne(
+                db,
+                sql: "SELECT reviewStatus FROM duplicate_groups WHERE groupId = ?",
+                arguments: [groupId]
+            ) ?? "unreviewed"
+        }
+    }
+
+    /// Fetches all protected duplicate groups.
+    /// - Returns: An array of duplicate groups with protected status.
+    public func fetchProtectedDuplicateGroups() throws -> [DuplicateGroup] {
+        let db = try writer()
+        return try db.read { db in
+            var groups = try DuplicateGroup
+                .filter(DuplicateGroup.Columns.protectionStatus == ProtectionStatus.protected.rawValue)
+                .fetchAll(db)
+
+            // Load members for each group
+            for i in groups.indices {
+                let members = try GroupMember
+                    .filter(GroupMember.Columns.groupId == groups[i].groupId)
+                    .fetchAll(db)
+                groups[i].members = members
+            }
+
+            return groups
+        }
+    }
+
+    /// Returns the count of protected duplicate groups.
+    /// - Returns: The number of protected groups.
+    public func fetchProtectedGroupCount() throws -> Int {
+        let db = try writer()
+        return try db.read { db in
+            try Int.fetchOne(
+                db,
+                sql: "SELECT COUNT(*) FROM duplicate_groups WHERE protectionStatus = ?",
+                arguments: [ProtectionStatus.protected.rawValue]
+            ) ?? 0
+        }
     }
 }

@@ -19,12 +19,28 @@ struct ScrollableCompareCanvas: View {
     /// Called when a photo is double-tapped
     var onDoubleTap: ((String) -> Void)?
 
+    /// Called when a photo's selection is toggled (passes photo ID)
+    var onToggleSelection: ((String) -> Void)?
+
+    /// Whether the group is protected (read-only mode).
+    /// When true, all photos are shown at full brightness and selection changes are ignored.
+    var isProtectedGroup: Bool = false
+
     // MARK: - State
 
     @State private var containerWidth: CGFloat = 0
     @State private var isDragging = false
     @State private var dragStartOffset: CGFloat = 0
     @State private var hoveredPhotoId: String?
+
+    /// Task for pending single-click toggle (cancelled by double-click)
+    @State private var pendingToggleTask: Task<Void, Never>?
+
+    /// Photo ID for pending toggle (to cancel if double-click occurs)
+    @State private var pendingTogglePhotoId: String?
+
+    /// Click delay duration for single vs double click disambiguation (250ms)
+    private let clickDelayMs: UInt64 = 250_000_000 // nanoseconds
 
     // MARK: - Computed Properties
 
@@ -124,12 +140,21 @@ struct ScrollableCompareCanvas: View {
             ZStack {
                 imageView(image: photo.image)
 
-                // Overlays
+                // Deselected overlay (when photo is not selected) - skip for protected groups
+                if !photo.isSelected && !isProtectedGroup {
+                    DeselectedOverlay()
+                }
+
+                // Badges overlay (always on top)
                 VStack {
                     HStack {
-                        shortcutBadge(number: photo.shortcutNumber)
+                        // Shortcut badge - hide for protected groups
+                        if !isProtectedGroup {
+                            shortcutBadge(number: photo.shortcutNumber)
+                        }
                         Spacer()
-                        if photo.isKeeper {
+                        // Recommendation badge - visible regardless of protection
+                        if photo.isRecommended {
                             recommendationBadge
                         }
                     }
@@ -141,9 +166,9 @@ struct ScrollableCompareCanvas: View {
             .overlay(
                 RoundedRectangle(cornerRadius: DesignTokens.Radius.sm)
                     .stroke(
-                        photo.isKeeper
+                        photo.isRecommended
                             ? DesignTokens.Colors.successMuted
-                            : (isHovered ? DesignTokens.Colors.accent : Color.clear),
+                            : (isHovered && !isProtectedGroup ? DesignTokens.Colors.accent : Color.clear),
                         lineWidth: 2
                     )
             )
@@ -153,14 +178,63 @@ struct ScrollableCompareCanvas: View {
                 metadataView(metadata: metadata)
             }
         }
+        .contentShape(Rectangle())
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.15)) {
                 hoveredPhotoId = hovering ? photo.id : nil
             }
         }
         .onTapGesture(count: 2) {
+            // Double-click: Cancel any pending toggle and zoom
+            cancelPendingToggle()
             onDoubleTap?(photo.id)
         }
+        .onTapGesture(count: 1) {
+            // Single click: Start delayed toggle (allows double-click to cancel)
+            // Ignore selection changes for protected groups
+            if !isProtectedGroup {
+                startDelayedToggle(for: photo.id)
+            }
+        }
+    }
+
+    // MARK: - Click Delay Handling
+
+    /// Starts a delayed toggle for the given photo ID.
+    /// The toggle fires after 250ms unless cancelled by a double-click.
+    private func startDelayedToggle(for photoId: String) {
+        // Cancel any existing pending toggle
+        cancelPendingToggle()
+
+        // Store the photo ID for tracking
+        pendingTogglePhotoId = photoId
+
+        // Start a new delayed task
+        pendingToggleTask = Task {
+            do {
+                // Wait for the click delay duration
+                try await Task.sleep(nanoseconds: clickDelayMs)
+
+                // If not cancelled, execute the toggle on main thread
+                await MainActor.run {
+                    // Verify we're still targeting the same photo
+                    if pendingTogglePhotoId == photoId {
+                        onToggleSelection?(photoId)
+                        pendingTogglePhotoId = nil
+                    }
+                }
+            } catch {
+                // Task was cancelled (likely due to double-click)
+            }
+        }
+    }
+
+    /// Cancels any pending toggle operation.
+    /// Called when double-click is detected before the delay expires.
+    private func cancelPendingToggle() {
+        pendingToggleTask?.cancel()
+        pendingToggleTask = nil
+        pendingTogglePhotoId = nil
     }
 
     // MARK: - Image View
@@ -245,6 +319,43 @@ struct ScrollableCompareCanvas: View {
     }
 }
 
+// MARK: - Preview Helper
+
+private func makePreviewPhotos() -> [ComparePhotoItem] {
+    [
+        ComparePhotoItem(
+            id: "photo-1", image: nil,
+            metadata: PhotoMetadata(resolution: "4032 x 3024", fileSize: 1_000_000, date: Date()),
+            isRecommended: true, isSelected: true, shortcutNumber: 1
+        ),
+        ComparePhotoItem(
+            id: "photo-2", image: nil,
+            metadata: PhotoMetadata(resolution: "4032 x 3024", fileSize: 2_000_000, date: Date()),
+            isRecommended: false, isSelected: true, shortcutNumber: 2
+        ),
+        ComparePhotoItem(
+            id: "photo-3", image: nil,
+            metadata: PhotoMetadata(resolution: "4032 x 3024", fileSize: 3_000_000, date: Date()),
+            isRecommended: false, isSelected: true, shortcutNumber: 3
+        ),
+        ComparePhotoItem(
+            id: "photo-4", image: nil,
+            metadata: PhotoMetadata(resolution: "4032 x 3024", fileSize: 4_000_000, date: Date()),
+            isRecommended: false, isSelected: true, shortcutNumber: 4
+        ),
+        ComparePhotoItem(
+            id: "photo-5", image: nil,
+            metadata: PhotoMetadata(resolution: "4032 x 3024", fileSize: 5_000_000, date: Date()),
+            isRecommended: false, isSelected: false, shortcutNumber: 5
+        ),
+        ComparePhotoItem(
+            id: "photo-6", image: nil,
+            metadata: PhotoMetadata(resolution: "4032 x 3024", fileSize: 6_000_000, date: Date()),
+            isRecommended: false, isSelected: false, shortcutNumber: 6
+        )
+    ]
+}
+
 // MARK: - Preview
 
 #Preview("Scrollable Compare Canvas") {
@@ -254,19 +365,7 @@ struct ScrollableCompareCanvas: View {
         var body: some View {
             VStack {
                 ScrollableCompareCanvas(
-                    photos: (1...6).map { index in
-                        ComparePhotoItem(
-                            id: "photo-\(index)",
-                            image: nil,
-                            metadata: PhotoMetadata(
-                                resolution: "4032 x 3024",
-                                fileSize: Int64(index * 1_000_000),
-                                date: Date()
-                            ),
-                            isKeeper: index == 1,
-                            shortcutNumber: index
-                        )
-                    },
+                    photos: makePreviewPhotos(),
                     scrollOffset: $offset
                 )
                 .frame(height: 400)

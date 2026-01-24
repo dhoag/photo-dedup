@@ -506,13 +506,25 @@ public final class DuplicateFinder: @unchecked Sendable {
             throw DuplicateFinderError.cancelled
         }
 
-        // Step 5: Find exact duplicate groups
+        // Step 5: Fetch protected photo IDs and find exact duplicate groups
         progress.phase = .grouping
         progressHandler(progress)
 
+        // Fetch protected photo IDs to exclude from grouping
+        let protectedPhotoIds = try database.fetchProtectedPhotoIds()
+        if !protectedPhotoIds.isEmpty {
+            logger.info("Found \(protectedPhotoIds.count) protected photos - will exclude from duplicate groups")
+        }
+
         logger.info("Finding exact duplicate groups")
-        let exactDuplicateGroups = hashEngine.findDuplicatesByHash(hashes)
-        logger.info("Found \(exactDuplicateGroups.count) exact duplicate groups")
+        let rawExactDuplicateGroups = hashEngine.findDuplicatesByHash(hashes)
+
+        // Filter out protected photos from exact duplicate groups
+        let exactDuplicateGroups = filterProtectedPhotos(
+            from: rawExactDuplicateGroups,
+            protectedIds: protectedPhotoIds
+        )
+        logger.info("Found \(exactDuplicateGroups.count) exact duplicate groups (after filtering protected photos)")
 
         // Track which photos are in exact duplicate groups
         var photosInExactGroups = Set<String>()
@@ -621,12 +633,18 @@ public final class DuplicateFinder: @unchecked Sendable {
             logger.info("Found \(similarPairs.count) similar pairs")
 
             // Cluster similar photos into groups
-            visualGroups = similarityEngine.clusterSimilarPhotos(
+            let rawVisualGroups = similarityEngine.clusterSimilarPhotos(
                 pairs: similarPairs,
                 threshold: similarityThreshold
             )
 
-            logger.info("Clustered into \(visualGroups.count) visual similarity groups")
+            // Filter out protected photos from visual similarity groups
+            visualGroups = filterProtectedPhotos(
+                from: rawVisualGroups,
+                protectedIds: protectedPhotoIds
+            )
+
+            logger.info("Clustered into \(visualGroups.count) visual similarity groups (after filtering protected photos)")
 
             // Calculate average similarity for each visual group
             for (index, group) in visualGroups.enumerated() {
@@ -1313,5 +1331,29 @@ public final class DuplicateFinder: @unchecked Sendable {
         let remaining = Double(total - processed) / rate
 
         return Date().addingTimeInterval(remaining)
+    }
+
+    /// Filters protected photos from duplicate groups.
+    ///
+    /// This method removes protected photo IDs from each group and filters out
+    /// groups that would have fewer than 2 members after removal.
+    ///
+    /// - Parameters:
+    ///   - groups: Array of photo ID arrays (duplicate groups).
+    ///   - protectedIds: Set of protected photo IDs to exclude.
+    /// - Returns: Filtered groups with protected photos removed.
+    private func filterProtectedPhotos(
+        from groups: [[String]],
+        protectedIds: Set<String>
+    ) -> [[String]] {
+        guard !protectedIds.isEmpty else { return groups }
+
+        return groups.compactMap { group in
+            // Remove protected photos from the group
+            let filteredGroup = group.filter { !protectedIds.contains($0) }
+
+            // Only return groups with 2+ members (still valid duplicate groups)
+            return filteredGroup.count >= 2 ? filteredGroup : nil
+        }
     }
 }

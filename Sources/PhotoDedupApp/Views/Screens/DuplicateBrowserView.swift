@@ -41,6 +41,15 @@ struct DuplicateBrowserView: View {
     /// Scroll offset for photo navigation in groups with 5+ photos (normalized 0.0 to 1.0)
     @State private var photoScrollOffset: CGFloat = 0
 
+    /// Whether the clean batch toast is showing
+    @State private var showCleanBatchToast = false
+
+    /// Message for the clean batch toast
+    @State private var cleanBatchToastMessage = ""
+
+    /// Focus state for keyboard shortcuts
+    @FocusState private var isViewFocused: Bool
+
     // MARK: - Computed Properties
 
     /// Whether sidebar is visible (bound to journey state)
@@ -74,9 +83,13 @@ struct DuplicateBrowserView: View {
         if let category = selectedCategory ?? appState?.journey.currentCategory {
             switch category {
             case .easy:
-                groups = groups.filter { $0.group.mode == .exact }
+                // Easy groups exclude protected (protected only shows in Protected category)
+                groups = groups.filter { $0.group.mode == .exact && !$0.isProtected }
             case .similar:
-                groups = groups.filter { $0.group.mode == .full }
+                // Similar groups exclude protected (protected only shows in Protected category)
+                groups = groups.filter { $0.group.mode == .full && !$0.isProtected }
+            case .protected:
+                groups = groups.filter { $0.isProtected }
             }
         }
 
@@ -90,14 +103,24 @@ struct DuplicateBrowserView: View {
         return groups
     }
 
-    /// Count of easy (exact) duplicate groups
+    /// Count of easy (exact) duplicate groups (excludes protected)
     private var easyCount: Int {
-        viewModel.groups.filter { $0.group.mode == .exact }.count
+        viewModel.groups.filter { $0.group.mode == .exact && !$0.isProtected }.count
     }
 
-    /// Count of similar groups
+    /// Count of similar groups (excludes protected)
     private var similarCount: Int {
-        viewModel.groups.filter { $0.group.mode == .full }.count
+        viewModel.groups.filter { $0.group.mode == .full && !$0.isProtected }.count
+    }
+
+    /// Count of protected groups
+    private var protectedCount: Int {
+        viewModel.groups.filter { $0.isProtected }.count
+    }
+
+    /// Whether the current group is protected
+    private var isCurrentGroupProtected: Bool {
+        selectedGroup?.isProtected ?? false
     }
 
     /// Currently selected group
@@ -129,7 +152,8 @@ struct DuplicateBrowserView: View {
 
     /// Compare photo items for the canvas
     private var comparePhotoItems: [ComparePhotoItem] {
-        displayPhotos.enumerated().map { index, photo in
+        let selectedIds = selectedGroup?.selectedPhotoIds ?? Set()
+        return displayPhotos.enumerated().map { index, photo in
             ComparePhotoItem(
                 id: photo.id,
                 image: viewModel.thumbnail(for: photo.id),
@@ -138,7 +162,8 @@ struct DuplicateBrowserView: View {
                     fileSize: photo.photo.fileSize ?? 0,
                     date: photo.photo.createdAt ?? Date()
                 ),
-                isKeeper: photo.isKeeper,
+                isRecommended: photo.isKeeper,
+                isSelected: selectedIds.contains(photo.id),
                 shortcutNumber: index + 1
             )
         }
@@ -155,6 +180,7 @@ struct DuplicateBrowserView: View {
     /// All photo items for scrollable canvas (used for groups with 5+ photos)
     private var allComparePhotoItems: [ComparePhotoItem] {
         guard let photos = selectedGroup?.photos else { return [] }
+        let selectedIds = selectedGroup?.selectedPhotoIds ?? Set()
         return photos.enumerated().map { index, photo in
             ComparePhotoItem(
                 id: photo.id,
@@ -164,7 +190,8 @@ struct DuplicateBrowserView: View {
                     fileSize: photo.photo.fileSize ?? 0,
                     date: photo.photo.createdAt ?? Date()
                 ),
-                isKeeper: photo.isKeeper,
+                isRecommended: photo.isKeeper,
+                isSelected: selectedIds.contains(photo.id),
                 shortcutNumber: index + 1
             )
         }
@@ -206,6 +233,31 @@ struct DuplicateBrowserView: View {
             ))
         }
 
+        // Current selection state
+        let selectedCount = group.selectedPhotoIds.count
+        let deselectedCount = group.photos.count - selectedCount
+        let deselectedSize = group.deselectedPhotos.compactMap { $0.photo.fileSize }.reduce(0, +)
+        let formattedDeselectedSize = ByteCountFormatter.string(fromByteCount: deselectedSize, countStyle: .file)
+
+        sections.append(.keyValues(
+            id: "selection",
+            title: "Current Selection",
+            pairs: [
+                ("Photos to keep", "\(selectedCount)"),
+                ("Photos to delete", "\(deselectedCount)"),
+                ("Space to free", formattedDeselectedSize)
+            ]
+        ))
+
+        // Algorithm recommendation (which photo is the keeper)
+        if let keeper = group.keeper {
+            var recommendationPairs: [(key: String, value: String)] = []
+            recommendationPairs.append(("Resolution", keeper.resolution))
+            recommendationPairs.append(("File Size", keeper.formattedFileSize))
+            recommendationPairs.append(("Date", keeper.formattedDate))
+            sections.append(.keyValues(id: "recommendation", title: "Algorithm's Pick", pairs: recommendationPairs))
+        }
+
         // Quality factors
         var qualityFactors: [String] = []
         if let left = leftPhoto, let right = rightPhoto {
@@ -239,18 +291,6 @@ struct DuplicateBrowserView: View {
 
         if !qualityFactors.isEmpty {
             sections.append(.bullets(id: "quality", title: "Quality Factors", items: qualityFactors))
-        }
-
-        // Comparison data
-        var comparisonPairs: [(key: String, value: String)] = []
-        if let keeper = group.keeper {
-            comparisonPairs.append(("Resolution", keeper.resolution))
-            comparisonPairs.append(("File Size", keeper.formattedFileSize))
-            comparisonPairs.append(("Date", keeper.formattedDate))
-        }
-
-        if !comparisonPairs.isEmpty {
-            sections.append(.keyValues(id: "comparison", title: "Recommended Photo", pairs: comparisonPairs))
         }
 
         return sections
@@ -291,7 +331,33 @@ struct DuplicateBrowserView: View {
         .toolbar {
             browserToolbarContent
         }
-        // Keyboard shortcuts
+        // MARK: - Keyboard Shortcuts
+        //
+        // Navigation:
+        //   ↑ / ↓ / ← / →  - Navigate between groups
+        //   Enter          - Next group (navigation = confirmation)
+        //
+        // Selection:
+        //   1-9            - Toggle selection on photo at index (no delay)
+        //   A              - Keep All / Protect group
+        //   U              - Unprotect group (only in protected view)
+        //
+        // View Controls:
+        //   Space          - Quick Look preview
+        //   =              - Zoom in
+        //   -              - Zoom out
+        //   0              - Reset zoom/pan
+        //   Cmd+I          - Toggle inspector (via menu command)
+        //
+        // Batch Operations:
+        //   Cmd+Shift+C    - Clean Batch (via menu command)
+        //
+        .focusable()
+        .focused($isViewFocused)
+        .onAppear {
+            // Auto-focus the view to enable keyboard shortcuts
+            isViewFocused = true
+        }
         .onKeyPress(.upArrow) {
             navigateToPreviousGroup()
             return .handled
@@ -300,28 +366,80 @@ struct DuplicateBrowserView: View {
             navigateToNextGroup()
             return .handled
         }
+        .onKeyPress(.leftArrow) {
+            navigateToPreviousGroup()
+            return .handled
+        }
+        .onKeyPress(.rightArrow) {
+            navigateToNextGroup()
+            return .handled
+        }
         .onKeyPress("1") {
-            keepPhoto(at: 0)
+            // Number keys don't toggle selection for protected groups
+            if !isCurrentGroupProtected {
+                togglePhotoSelection(at: 0)
+            }
             return .handled
         }
         .onKeyPress("2") {
-            keepPhoto(at: 1)
+            // Number keys don't toggle selection for protected groups
+            if !isCurrentGroupProtected {
+                togglePhotoSelection(at: 1)
+            }
             return .handled
         }
         .onKeyPress("3") {
-            keepPhoto(at: 2)
+            // Number keys don't toggle selection for protected groups
+            if !isCurrentGroupProtected {
+                togglePhotoSelection(at: 2)
+            }
             return .handled
         }
         .onKeyPress("4") {
-            keepPhoto(at: 3)
+            // Number keys don't toggle selection for protected groups
+            if !isCurrentGroupProtected {
+                togglePhotoSelection(at: 3)
+            }
             return .handled
         }
-        .onKeyPress("s") {
-            skipGroup()
+        .onKeyPress("5") {
+            // Number keys don't toggle selection for protected groups
+            if !isCurrentGroupProtected {
+                togglePhotoSelection(at: 4)
+            }
+            return .handled
+        }
+        .onKeyPress("6") {
+            // Number keys don't toggle selection for protected groups
+            if !isCurrentGroupProtected {
+                togglePhotoSelection(at: 5)
+            }
+            return .handled
+        }
+        .onKeyPress("7") {
+            // Number keys don't toggle selection for protected groups
+            if !isCurrentGroupProtected {
+                togglePhotoSelection(at: 6)
+            }
+            return .handled
+        }
+        .onKeyPress("8") {
+            // Number keys don't toggle selection for protected groups
+            if !isCurrentGroupProtected {
+                togglePhotoSelection(at: 7)
+            }
+            return .handled
+        }
+        .onKeyPress("9") {
+            // Number keys don't toggle selection for protected groups
+            if !isCurrentGroupProtected {
+                togglePhotoSelection(at: 8)
+            }
             return .handled
         }
         .onKeyPress(.return) {
-            keepPhoto(at: 0)
+            // Enter key now triggers "Next group" (navigation = confirmation)
+            navigateToNextGroup()
             return .handled
         }
         .onKeyPress(.space) {
@@ -347,6 +465,20 @@ struct DuplicateBrowserView: View {
             }
             return .handled
         }
+        .onKeyPress("a") {
+            // A key triggers Keep All (protect group) - only when not already protected
+            if !isCurrentGroupProtected, let groupId = viewModel.selectedGroupId {
+                viewModel.protectGroup(groupId)
+            }
+            return .handled
+        }
+        .onKeyPress("u") {
+            // U key triggers Unprotect - only when currently protected
+            if isCurrentGroupProtected, let groupId = viewModel.selectedGroupId {
+                viewModel.unprotectGroup(groupId)
+            }
+            return .handled
+        }
         .task {
             await viewModel.loadGroups()
             // Select first group from filtered list based on category
@@ -355,6 +487,7 @@ struct DuplicateBrowserView: View {
                     switch category {
                     case .easy: return group.group.mode == .exact
                     case .similar: return group.group.mode == .full
+                    case .protected: return group.isProtected
                     }
                 }
                 if let first = filtered.first {
@@ -365,9 +498,27 @@ struct DuplicateBrowserView: View {
         .onChange(of: sidebarVisible) { _, newValue in
             columnVisibility = newValue ? .all : .detailOnly
         }
-        .onChange(of: viewModel.selectedGroupId) { _, _ in
+        .onChange(of: viewModel.selectedGroupId) { _, newId in
             // Reset zoom, pan, and photo scroll when switching groups
             resetPhotoScroll()
+
+            // Update selected category to match the new group's category
+            if let newId = newId,
+               let group = viewModel.groups.first(where: { $0.id == newId }) {
+                let newCategory: DuplicateCategory
+                if group.isProtected {
+                    newCategory = .protected
+                } else if group.group.mode == .exact {
+                    newCategory = .easy
+                } else {
+                    newCategory = .similar
+                }
+
+                // Only update if category changed
+                if selectedCategory != newCategory {
+                    selectedCategory = newCategory
+                }
+            }
         }
         .alert("Error", isPresented: $viewModel.showErrorAlert) {
             Button("OK") { viewModel.clearError() }
@@ -376,22 +527,59 @@ struct DuplicateBrowserView: View {
                 Text(error.localizedDescription)
             }
         }
+        .alert("Photos Permission Required", isPresented: $viewModel.showPermissionRequest) {
+            Button("Open Settings") {
+                viewModel.openPhotosPrivacySettings()
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("Photo Dedup needs permission to delete photos. Please enable \"Full Access\" in System Settings > Privacy & Security > Photos.")
+        }
+        .toast(
+            isPresented: $showCleanBatchToast,
+            message: cleanBatchToastMessage,
+            duration: 5.0
+        )
+        .focusedValue(\.cleanBatchAction) {
+            Task {
+                await performCleanBatch()
+            }
+        }
+        .focusedValue(\.hasPendingDeletions, viewModel.pendingDeletionCount > 0)
     }
 
     // MARK: - Sidebar View
 
     @ViewBuilder
     private var browserSidebarView: some View {
-        List(selection: Binding(
-            get: { viewModel.selectedGroupId },
-            set: { newValue in
-                if let id = newValue {
-                    viewModel.selectGroup(id)
+        VStack(spacing: 0) {
+            // Clean Batch Widget at top of sidebar
+            CleanBatchWidget(
+                pendingCount: viewModel.pendingDeletionCount,
+                pendingSize: viewModel.pendingDeletionSize,
+                hasWritePermission: viewModel.hasPhotosWritePermission,
+                onCleanBatch: {
+                    Task {
+                        await performCleanBatch()
+                    }
                 }
-            }
-        )) {
-            // Categories section
-            Section("Categories") {
+            )
+            .padding(PDTokens.Spacing.sm)
+
+            Divider()
+                .background(PDTokens.Colors.divider)
+
+            // Group list
+            List(selection: Binding(
+                get: { viewModel.selectedGroupId },
+                set: { newValue in
+                    if let id = newValue {
+                        viewModel.selectGroup(id)
+                    }
+                }
+            )) {
+                // Categories section
+                Section("Categories") {
                 Button {
                     selectedCategory = .easy
                 } label: {
@@ -423,6 +611,22 @@ struct DuplicateBrowserView: View {
                 }
                 .buttonStyle(.plain)
                 .listRowBackground(selectedCategory == .similar ? PDTokens.Colors.surface : Color.clear)
+
+                Button {
+                    selectedCategory = .protected
+                } label: {
+                    HStack {
+                        Image(systemName: "shield.fill")
+                            .foregroundColor(PDTokens.Colors.textSecondary)
+                        Text("Protected")
+                        Spacer()
+                        Text("\(protectedCount)")
+                            .foregroundColor(PDTokens.Colors.textSecondary)
+                            .font(PDTokens.Typography.meta)
+                    }
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(selectedCategory == .protected ? PDTokens.Colors.surface : Color.clear)
             }
 
             // Groups section
@@ -454,6 +658,7 @@ struct DuplicateBrowserView: View {
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
+        }
         .background(PDTokens.Colors.surfaceAlt)
     }
 
@@ -635,7 +840,11 @@ struct DuplicateBrowserView: View {
                 scrollOffset: $photoScrollOffset,
                 onDoubleTap: { photoId in
                     overlayPhotoId = photoId
-                }
+                },
+                onToggleSelection: { photoId in
+                    viewModel.togglePhotoSelection(photoId)
+                },
+                isProtectedGroup: isCurrentGroupProtected
             )
         } else {
             // Standard canvas for small groups
@@ -643,7 +852,11 @@ struct DuplicateBrowserView: View {
                 photos: comparePhotoItems,
                 onDoubleTap: { photoId in
                     overlayPhotoId = photoId
-                }
+                },
+                onToggleSelection: { photoId in
+                    viewModel.togglePhotoSelection(photoId)
+                },
+                isProtectedGroup: isCurrentGroupProtected
             )
         }
     }
@@ -720,92 +933,107 @@ struct DuplicateBrowserView: View {
             let isCompact = geometry.size.width < 600
 
             HStack(spacing: PDTokens.Spacing.md) {
-                Spacer()
-
-                // Dynamic Keep buttons based on number of photos
-                ForEach(Array(displayPhotos.enumerated()), id: \.offset) { index, _ in
+                // Left side: Keep All or Unprotect button depending on protection status
+                if isCurrentGroupProtected {
+                    // Show Unprotect button for protected groups
                     Button {
-                        keepPhoto(at: index)
+                        if let groupId = viewModel.selectedGroupId {
+                            viewModel.unprotectGroup(groupId)
+                        }
                     } label: {
                         HStack(spacing: PDTokens.Spacing.sm) {
+                            Image(systemName: "shield.slash")
+                                .font(.system(size: 14))
+
                             if !isCompact {
-                                Text("Keep")
+                                Text("Unprotect")
                                     .font(PDTokens.Typography.bodyMedium)
                             }
 
-                            Text("\(index + 1)")
+                            Text("U")
                                 .font(PDTokens.Typography.meta)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(index == 0 ? Color.white.opacity(0.2) : PDTokens.Colors.divider)
+                                .background(PDTokens.Colors.divider)
                                 .clipShape(RoundedRectangle(cornerRadius: 4))
                         }
                         .padding(.horizontal, isCompact ? PDTokens.Spacing.md : PDTokens.Spacing.lg)
                         .padding(.vertical, PDTokens.Spacing.sm)
                     }
-                    .modifier(KeepButtonStyle(isPrimary: index == 0))
-                }
-
-                // Skip button
-                Button {
-                    skipGroup()
-                } label: {
-                    HStack(spacing: PDTokens.Spacing.sm) {
-                        if !isCompact {
-                            Text("Skip")
-                                .font(PDTokens.Typography.bodyMedium)
+                    .pdTertiary()
+                } else {
+                    // Show Keep All button for unprotected groups
+                    Button {
+                        if let groupId = viewModel.selectedGroupId {
+                            viewModel.protectGroup(groupId)
                         }
+                    } label: {
+                        HStack(spacing: PDTokens.Spacing.sm) {
+                            Image(systemName: "shield")
+                                .font(.system(size: 14))
 
-                        Text("S")
-                            .font(PDTokens.Typography.meta)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(PDTokens.Colors.divider)
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                            if !isCompact {
+                                Text("Keep All")
+                                    .font(PDTokens.Typography.bodyMedium)
+                            }
+
+                            Text("A")
+                                .font(PDTokens.Typography.meta)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(PDTokens.Colors.divider)
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                        }
+                        .padding(.horizontal, isCompact ? PDTokens.Spacing.md : PDTokens.Spacing.lg)
+                        .padding(.vertical, PDTokens.Spacing.sm)
                     }
-                    .padding(.horizontal, isCompact ? PDTokens.Spacing.md : PDTokens.Spacing.lg)
-                    .padding(.vertical, PDTokens.Spacing.sm)
+                    .pdTertiary()
                 }
-                .pdTertiary()
 
                 Spacer()
 
-                // Clean button - always cleans all reviewed groups
-                // Shows photo count (not group count) and is secondary style (Keep 1 is primary)
-                Button {
-                    Task {
-                        let result = await viewModel.cleanAllReviewedGroupsWithConfirmation()
-                        // Only navigate if user confirmed and all groups were cleaned
-                        if !result.wasCancelled && result.wasLastGroup {
-                            appState?.journey.transition(to: .postRunSummary)
+                // Center: Navigation buttons
+                HStack(spacing: PDTokens.Spacing.md) {
+                    // Previous button
+                    Button {
+                        navigateToPreviousGroup()
+                    } label: {
+                        HStack(spacing: PDTokens.Spacing.xs) {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 12, weight: .semibold))
+
+                            if !isCompact {
+                                Text("Previous")
+                                    .font(PDTokens.Typography.bodyMedium)
+                            }
                         }
+                        .padding(.horizontal, isCompact ? PDTokens.Spacing.md : PDTokens.Spacing.lg)
+                        .padding(.vertical, PDTokens.Spacing.sm)
                     }
-                } label: {
-                    // Calculate photos to delete from reviewed groups + current group
-                    let currentGroupDeletionCount = selectedGroup?.photosToDelete.count ?? 0
-                    let reviewedDeletionCount = viewModel.totalMarkedForDeletion
-                    let isCurrentGroupReviewed = selectedGroup.map { viewModel.reviewedGroupIds.contains($0.id) } ?? true
-                    let totalToDelete = reviewedDeletionCount + (isCurrentGroupReviewed ? 0 : currentGroupDeletionCount)
-                    let displayCount = max(1, totalToDelete)
+                    .pdSecondary()
+                    .disabled(!viewModel.hasPreviousGroup)
 
-                    let currentGroupSize = selectedGroup?.totalDeletionSize ?? 0
-                    let totalSize = viewModel.totalDeletionSize + (isCurrentGroupReviewed ? 0 : currentGroupSize)
-                    let formattedSize = ByteCountFormatter.string(fromByteCount: totalSize, countStyle: .file)
+                    // Next button (primary action - navigation = confirmation)
+                    Button {
+                        navigateToNextGroup()
+                    } label: {
+                        HStack(spacing: PDTokens.Spacing.xs) {
+                            if !isCompact {
+                                Text("Next")
+                                    .font(PDTokens.Typography.bodyMedium)
+                            }
 
-                    if isCompact {
-                        Text("Clean \(displayCount)")
-                            .font(PDTokens.Typography.bodyMedium)
-                            .padding(.horizontal, PDTokens.Spacing.md)
-                            .padding(.vertical, PDTokens.Spacing.sm)
-                    } else {
-                        Text("Clean \(displayCount) (\(formattedSize))")
-                            .font(PDTokens.Typography.bodyMedium)
-                            .padding(.horizontal, PDTokens.Spacing.lg)
-                            .padding(.vertical, PDTokens.Spacing.sm)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        .padding(.horizontal, isCompact ? PDTokens.Spacing.md : PDTokens.Spacing.lg)
+                        .padding(.vertical, PDTokens.Spacing.sm)
                     }
+                    .pdPrimary()
+                    .disabled(!viewModel.hasNextGroup)
                 }
-                .pdSecondary()
-                .disabled(viewModel.isDeletingInProgress)
+
+                Spacer()
             }
             .padding(PDTokens.Spacing.md)
             .frame(maxWidth: .infinity)
@@ -852,24 +1080,135 @@ struct DuplicateBrowserView: View {
 
     // MARK: - Actions
 
-    /// Keeps the photo at the given index (0-based)
-    private func keepPhoto(at index: Int) {
+    /// Toggles selection of the photo at the given index (0-based)
+    private func togglePhotoSelection(at index: Int) {
         guard index < displayPhotos.count else { return }
         let photo = displayPhotos[index]
-        viewModel.swapKeeper(to: photo.id)
-        viewModel.confirmGroup()
+        viewModel.togglePhotoSelection(photo.id)
     }
 
-    private func skipGroup() {
-        viewModel.skipGroup()
-    }
-
+    /// Navigate to the previous group within the current category.
+    /// If at the first group, cycles to the previous category's last group.
     private func navigateToPreviousGroup() {
-        viewModel.moveToPreviousGroup()
+        // Save current group state before navigation
+        viewModel.saveCurrentGroupState()
+
+        let currentCategory = selectedCategory ?? .easy
+        let currentFiltered = filteredGroups
+
+        // Find current index within filtered groups
+        if let currentId = viewModel.selectedGroupId,
+           let currentIndex = currentFiltered.firstIndex(where: { $0.id == currentId }) {
+            if currentIndex > 0 {
+                // Move to previous within same category
+                viewModel.selectedGroupId = currentFiltered[currentIndex - 1].id
+            } else {
+                // At first group - cycle to previous category
+                switchToPreviousCategory(from: currentCategory)
+            }
+        } else if let firstGroup = currentFiltered.first {
+            // No current selection, select first in category
+            viewModel.selectedGroupId = firstGroup.id
+        }
     }
 
+    /// Navigate to the next group within the current category.
+    /// If at the last group, cycles to the next category's first group.
     private func navigateToNextGroup() {
-        viewModel.moveToNextGroup()
+        // Save current group state before navigation
+        viewModel.saveCurrentGroupState()
+
+        let currentCategory = selectedCategory ?? .easy
+        let currentFiltered = filteredGroups
+
+        // Find current index within filtered groups
+        if let currentId = viewModel.selectedGroupId,
+           let currentIndex = currentFiltered.firstIndex(where: { $0.id == currentId }) {
+            if currentIndex < currentFiltered.count - 1 {
+                // Move to next within same category
+                viewModel.selectedGroupId = currentFiltered[currentIndex + 1].id
+            } else {
+                // At last group - cycle to next category
+                switchToNextCategory(from: currentCategory)
+            }
+        } else if let firstGroup = currentFiltered.first {
+            // No current selection, select first in category
+            viewModel.selectedGroupId = firstGroup.id
+        }
+    }
+
+    /// Switches to the next category in order: Easy → Similar → Protected → Easy
+    /// Skips empty categories.
+    private func switchToNextCategory(from current: DuplicateCategory) {
+        let categoryOrder: [DuplicateCategory] = [.easy, .similar, .protected]
+        guard let currentIndex = categoryOrder.firstIndex(of: current) else { return }
+
+        // Try each subsequent category, wrapping around
+        for offset in 1...categoryOrder.count {
+            let nextIndex = (currentIndex + offset) % categoryOrder.count
+            let nextCategory = categoryOrder[nextIndex]
+
+            // Get groups for this category
+            let groups = groupsForCategory(nextCategory)
+            if let firstGroup = groups.first {
+                selectedCategory = nextCategory
+                viewModel.selectedGroupId = firstGroup.id
+                return
+            }
+        }
+    }
+
+    /// Switches to the previous category in order: Protected → Similar → Easy → Protected
+    /// Skips empty categories.
+    private func switchToPreviousCategory(from current: DuplicateCategory) {
+        let categoryOrder: [DuplicateCategory] = [.easy, .similar, .protected]
+        guard let currentIndex = categoryOrder.firstIndex(of: current) else { return }
+
+        // Try each previous category, wrapping around
+        for offset in 1...categoryOrder.count {
+            let prevIndex = (currentIndex - offset + categoryOrder.count) % categoryOrder.count
+            let prevCategory = categoryOrder[prevIndex]
+
+            // Get groups for this category
+            let groups = groupsForCategory(prevCategory)
+            if let lastGroup = groups.last {
+                selectedCategory = prevCategory
+                viewModel.selectedGroupId = lastGroup.id
+                return
+            }
+        }
+    }
+
+    /// Returns groups for a specific category (used for category switching).
+    private func groupsForCategory(_ category: DuplicateCategory) -> [GroupInfo] {
+        switch category {
+        case .easy:
+            return viewModel.groups.filter { $0.group.mode == .exact && !$0.isProtected }
+        case .similar:
+            return viewModel.groups.filter { $0.group.mode == .full && !$0.isProtected }
+        case .protected:
+            return viewModel.groups.filter { $0.isProtected }
+        }
+    }
+
+    /// Performs the clean batch operation and shows a toast on success.
+    private func performCleanBatch() async {
+        // Save current group state first to capture any unsaved selections
+        viewModel.saveCurrentGroupState()
+
+        // Check permission first
+        let hasPermission = await viewModel.requestPhotosPermission()
+        guard hasPermission else {
+            return
+        }
+
+        let result = await viewModel.cleanBatch()
+
+        if !result.wasCancelled && result.photosDeleted > 0 {
+            let formattedSize = ByteCountFormatter.string(fromByteCount: result.sizeFreed, countStyle: .file)
+            cleanBatchToastMessage = "Deleted \(result.photosDeleted) photos · \(formattedSize) freed"
+            showCleanBatchToast = true
+        }
     }
 
     private func launchQuickLook() {
@@ -914,6 +1253,12 @@ private struct BrowserGroupRow: View {
         let _ = thumbnailUpdateToken
 
         HStack(spacing: PDTokens.Spacing.sm) {
+            // Status indicator (left of thumbnail)
+            GroupStatusIndicator(
+                reviewStatus: group.reviewStatus,
+                isProtected: group.isProtected
+            )
+
             // Thumbnail
             groupThumbnailView
                 .frame(width: 40, height: 40)
@@ -936,12 +1281,6 @@ private struct BrowserGroupRow: View {
                     Text("\(group.photos.count)")
                         .font(PDTokens.Typography.meta)
                         .foregroundColor(PDTokens.Colors.textTertiary)
-
-                    if group.isReviewed {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 10))
-                            .foregroundColor(PDTokens.Colors.successMuted)
-                    }
                 }
             }
 
