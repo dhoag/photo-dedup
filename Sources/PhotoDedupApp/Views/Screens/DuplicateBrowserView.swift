@@ -50,6 +50,12 @@ struct DuplicateBrowserView: View {
     /// Focus state for keyboard shortcuts
     @FocusState private var isViewFocused: Bool
 
+    /// Whether full resolution images should be loaded (triggered by zoom > 1.25x)
+    @State private var shouldLoadFullResolution: Bool = false
+
+    /// Set of photo IDs that have had full resolution loading triggered
+    @State private var fullResolutionRequestedIds: Set<String> = []
+
     // MARK: - Computed Properties
 
     /// Whether sidebar is visible (bound to journey state)
@@ -150,13 +156,18 @@ struct DuplicateBrowserView: View {
         return Int(round(photoScrollOffset * CGFloat(maxStartIndex)))
     }
 
-    /// Compare photo items for the canvas
+    /// Compare photo items for the canvas.
+    /// Uses full resolution images when available (triggered by zoom), otherwise thumbnails.
     private var comparePhotoItems: [ComparePhotoItem] {
+        // Access update tokens to trigger recomputation when images load
+        _ = viewModel.fullResolutionUpdateToken
         let selectedIds = selectedGroup?.selectedPhotoIds ?? Set()
         return displayPhotos.enumerated().map { index, photo in
-            ComparePhotoItem(
+            // Use full resolution if available, otherwise thumbnail
+            let image = viewModel.fullResolutionImage(for: photo.id) ?? viewModel.thumbnail(for: photo.id)
+            return ComparePhotoItem(
                 id: photo.id,
-                image: viewModel.thumbnail(for: photo.id),
+                image: image,
                 metadata: PhotoMetadata(
                     resolution: photo.resolution,
                     fileSize: photo.photo.fileSize ?? 0,
@@ -177,14 +188,19 @@ struct DuplicateBrowserView: View {
         }
     }
 
-    /// All photo items for scrollable canvas (used for groups with 5+ photos)
+    /// All photo items for scrollable canvas (used for groups with 5+ photos).
+    /// Uses full resolution images when available (triggered by zoom), otherwise thumbnails.
     private var allComparePhotoItems: [ComparePhotoItem] {
         guard let photos = selectedGroup?.photos else { return [] }
+        // Access update tokens to trigger recomputation when images load
+        _ = viewModel.fullResolutionUpdateToken
         let selectedIds = selectedGroup?.selectedPhotoIds ?? Set()
         return photos.enumerated().map { index, photo in
-            ComparePhotoItem(
+            // Use full resolution if available, otherwise thumbnail
+            let image = viewModel.fullResolutionImage(for: photo.id) ?? viewModel.thumbnail(for: photo.id)
+            return ComparePhotoItem(
                 id: photo.id,
-                image: viewModel.thumbnail(for: photo.id),
+                image: image,
                 metadata: PhotoMetadata(
                     resolution: photo.resolution,
                     fileSize: photo.photo.fileSize ?? 0,
@@ -501,6 +517,9 @@ struct DuplicateBrowserView: View {
         .onChange(of: viewModel.selectedGroupId) { _, newId in
             // Reset zoom, pan, and photo scroll when switching groups
             resetPhotoScroll()
+            // Reset full resolution tracking for new group
+            fullResolutionRequestedIds.removeAll()
+            shouldLoadFullResolution = false
 
             // Update selected category to match the new group's category
             if let newId = newId,
@@ -518,6 +537,14 @@ struct DuplicateBrowserView: View {
                 if selectedCategory != newCategory {
                     selectedCategory = newCategory
                 }
+            }
+        }
+        .onChange(of: zoomLevel) { _, newLevel in
+            // Trigger full resolution loading when zoom exceeds 1.25x (zoomLevel > 0.5)
+            let zoomThreshold: Double = 0.5
+            if newLevel > zoomThreshold && !shouldLoadFullResolution {
+                shouldLoadFullResolution = true
+                loadFullResolutionForVisiblePhotos()
             }
         }
         .alert("Error", isPresented: $viewModel.showErrorAlert) {
@@ -738,7 +765,10 @@ struct DuplicateBrowserView: View {
                         photo: photo,
                         photoNumber: photoIndex + 1,
                         thumbnail: viewModel.thumbnail(for: photoId),
-                        onDismiss: { overlayPhotoId = nil }
+                        onDismiss: { overlayPhotoId = nil },
+                        loadFullResolution: { [viewModel] in
+                            await viewModel.loadFullResolutionImage(for: photoId)
+                        }
                     )
                 }
             }
@@ -1079,6 +1109,31 @@ struct DuplicateBrowserView: View {
     }
 
     // MARK: - Actions
+
+    /// Loads full resolution images for all photos in the current group.
+    /// Called when zoom level exceeds threshold.
+    private func loadFullResolutionForVisiblePhotos() {
+        // Load all photos in the group, not just the visible subset
+        guard let allPhotos = selectedGroup?.photos else { return }
+        let photosToLoad = allPhotos.filter { !fullResolutionRequestedIds.contains($0.id) }
+        guard !photosToLoad.isEmpty else { return }
+
+        // Mark all as requested
+        for photo in photosToLoad {
+            fullResolutionRequestedIds.insert(photo.id)
+        }
+
+        // Load full resolution for each photo in parallel
+        Task {
+            await withTaskGroup(of: Void.self) { group in
+                for photo in photosToLoad {
+                    group.addTask {
+                        await self.viewModel.loadFullResolutionImage(for: photo.id)
+                    }
+                }
+            }
+        }
+    }
 
     /// Toggles selection of the photo at the given index (0-based)
     private func togglePhotoSelection(at index: Int) {

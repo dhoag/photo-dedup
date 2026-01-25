@@ -233,6 +233,19 @@ final class DuplicatesViewModel {
     /// Invalidation token for thumbnail updates.
     private(set) var thumbnailUpdateToken: Int = 0
 
+    // MARK: - Full Resolution Cache
+
+    /// Cache for full resolution images.
+    @ObservationIgnored
+    private var fullResolutionCache: [String: NSImage] = [:]
+
+    /// Full resolution loading tasks.
+    @ObservationIgnored
+    private var fullResolutionLoadingTasks: [String: Task<NSImage?, Never>] = [:]
+
+    /// Invalidation token for full resolution updates.
+    private(set) var fullResolutionUpdateToken: Int = 0
+
     /// Debug logger for thumbnail/asset loading.
     @ObservationIgnored
     private let logger = Logger(subsystem: "com.photo-dedup", category: "DuplicatesViewModel")
@@ -571,6 +584,84 @@ final class DuplicatesViewModel {
         loadingTasks.values.forEach { $0.cancel() }
         loadingTasks.removeAll()
         inFlightThumbnailIds.removeAll()
+    }
+
+    // MARK: - Full Resolution Loading
+
+    /// Gets a cached full resolution image if available.
+    ///
+    /// - Parameter photoId: The ID of the photo.
+    /// - Returns: The cached full resolution image, or nil if not loaded yet.
+    func fullResolutionImage(for photoId: String) -> NSImage? {
+        _ = fullResolutionUpdateToken
+        return fullResolutionCache[photoId]
+    }
+
+    /// Loads the full resolution image for a photo asynchronously.
+    ///
+    /// This method fetches the full resolution image data from the Photos library
+    /// and creates an NSImage from it. The image is cached for future use.
+    ///
+    /// - Parameter photoId: The ID of the photo to load.
+    /// - Returns: The full resolution image, or nil if loading failed.
+    @discardableResult
+    func loadFullResolutionImage(for photoId: String) async -> NSImage? {
+        // Return cached image if available
+        if let cached = fullResolutionCache[photoId] {
+            return cached
+        }
+
+        // Check if already loading
+        if let existingTask = fullResolutionLoadingTasks[photoId] {
+            return await existingTask.value
+        }
+
+        // Start loading task
+        let task = Task<NSImage?, Never> { [weak self] in
+            guard let self = self else { return nil }
+
+            do {
+                // Get the asset
+                let asset: PHAsset
+                if let cached = self.assetCache[photoId] {
+                    asset = cached
+                } else {
+                    asset = try self.photoLibrary.fetchAsset(identifier: photoId)
+                }
+
+                // Fetch full resolution image data
+                let imageData = try await self.photoLibrary.fetchImageData(for: asset)
+
+                // Create NSImage from data
+                guard let image = NSImage(data: imageData) else {
+                    return nil
+                }
+
+                // Cache the result
+                await MainActor.run {
+                    self.fullResolutionCache[photoId] = image
+                    self.fullResolutionUpdateToken += 1
+                    self.fullResolutionLoadingTasks[photoId] = nil
+                }
+
+                return image
+            } catch {
+                await MainActor.run {
+                    self.fullResolutionLoadingTasks[photoId] = nil
+                }
+                return nil
+            }
+        }
+
+        fullResolutionLoadingTasks[photoId] = task
+        return await task.value
+    }
+
+    /// Clears the full resolution image cache.
+    func clearFullResolutionCache() {
+        fullResolutionLoadingTasks.values.forEach { $0.cancel() }
+        fullResolutionLoadingTasks.removeAll()
+        fullResolutionCache.removeAll()
     }
 
     /// Loads PHAssets in the same order as the groups are displayed.
@@ -1498,6 +1589,32 @@ final class DuplicatesViewModel {
             }
     }
 
+    /// Calculates which groups should be protected vs removed after batch deletion.
+    ///
+    /// Groups with 2+ photos remaining after deletion are marked for protection.
+    /// Groups with <2 photos remaining are marked for removal.
+    ///
+    /// - Parameter deletions: Array of tuples containing group ID and photos to delete.
+    /// - Returns: Tuple of group IDs to protect and group IDs to remove.
+    private func calculateGroupOutcomes(
+        _ deletions: [(groupId: Int64, photos: [PhotoInfo])]
+    ) -> (groupsToProtect: Set<Int64>, groupsToRemove: Set<Int64>) {
+        var groupsToProtect = Set<Int64>()
+        var groupsToRemove = Set<Int64>()
+
+        for (groupId, photosToDelete) in deletions {
+            guard let group = groups.first(where: { $0.id == groupId }) else { continue }
+            let remainingCount = group.photos.count - photosToDelete.count
+
+            if remainingCount >= 2 {
+                groupsToProtect.insert(groupId)
+            } else {
+                groupsToRemove.insert(groupId)
+            }
+        }
+        return (groupsToProtect, groupsToRemove)
+    }
+
     /// Executes batch deletion using the Photos.app API.
     ///
     /// - Parameter deletions: Array of tuples containing group ID and photos to delete.
@@ -1581,6 +1698,48 @@ final class DuplicatesViewModel {
         }
     }
 
+    /// Protects groups after batch deletion, updating database and UI state.
+    ///
+    /// This method is called for groups that still have 2+ photos remaining after
+    /// deletion. It marks the remaining photos as protected so they won't be
+    /// suggested for deletion in future scans.
+    ///
+    /// - Parameters:
+    ///   - groupIds: Set of group IDs to protect.
+    ///   - deletedPhotoIds: Set of photo IDs that were deleted.
+    private func protectGroupsAfterBatch(_ groupIds: Set<Int64>, deletedPhotoIds: Set<String>) {
+        for groupId in groupIds {
+            guard let groupIndex = groups.firstIndex(where: { $0.id == groupId }) else { continue }
+            let group = groups[groupIndex]
+
+            // Filter out deleted photos
+            let remainingPhotos = group.photos.filter { !deletedPhotoIds.contains($0.id) }
+            let remainingPhotoIds = remainingPhotos.map { $0.id }
+
+            do {
+                // Update database
+                try database.saveProtectedPhotos(remainingPhotoIds)
+                try database.updateGroupProtectionStatus(groupId: groupId, status: .protected)
+                try database.updateGroupSelectedPhotos(groupId: groupId, photoIds: remainingPhotoIds)
+
+                // Update in-memory state
+                var updatedGroup = group.group
+                updatedGroup.protectionStatus = .protected
+
+                groups[groupIndex] = GroupInfo(
+                    group: updatedGroup,
+                    photos: remainingPhotos,
+                    reviewStatus: .unreviewed,
+                    selectedPhotoIds: Set(remainingPhotoIds)
+                )
+                reviewedGroupIds.remove(groupId)
+            } catch {
+                // Log error but continue processing other groups
+                logger.error("Failed to protect group \(groupId): \(error)")
+            }
+        }
+    }
+
     /// Executes a batch deletion of all photos pending in reviewed groups.
     ///
     /// This method:
@@ -1603,8 +1762,9 @@ final class DuplicatesViewModel {
             return CleanupResult(photosDeleted: 0, sizeFreed: 0, wasLastGroup: groups.isEmpty)
         }
 
-        let groupIdsToClean = Set(deletions.map { $0.groupId })
-        let willBeLastGroups = groupIdsToClean.count == groups.count
+        // Categorize groups by outcome: protect (2+ remaining) vs remove (<2 remaining)
+        let (groupsToProtect, groupsToRemove) = calculateGroupOutcomes(deletions)
+        let willBeLastGroups = groupsToRemove.count == groups.count && groupsToProtect.isEmpty
 
         isDeletingInProgress = true
 
@@ -1612,8 +1772,16 @@ final class DuplicatesViewModel {
             // Execute deletion
             var result = try await executeCleanBatch(deletions)
 
-            // Clean up UI state
-            cleanupAfterBatch(groupIdsToClean)
+            // Collect deleted photo IDs for filtering
+            let deletedPhotoIds = Set(deletions.flatMap { $0.photos.map { $0.id } })
+
+            // Protect groups with 2+ remaining photos
+            if !groupsToProtect.isEmpty {
+                protectGroupsAfterBatch(groupsToProtect, deletedPhotoIds: deletedPhotoIds)
+            }
+
+            // Only remove groups with <2 remaining photos
+            cleanupAfterBatch(groupsToRemove)
 
             // Update wasLastGroup based on remaining groups
             result = CleanupResult(

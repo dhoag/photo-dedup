@@ -53,5 +53,13 @@ let package = Package(
             name: "PhotoDedupCoreTests",
             dependencies: ["PhotoDedupCore"]
         ),
+        // Integration tests for the GUI app
+        .testTarget(
+            name: "PhotoDedupAppTests",
+            dependencies: [
+                "PhotoDedupApp",
+                "PhotoDedupCore",
+            ]
+        ),
     ]
 )
