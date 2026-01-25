@@ -307,3 +307,5 @@ The `build-app.sh` script:
 
 ## Cleanup Environment
 defaults delete com.davehoag.photo-dedup.app "journeyState.metrics"
+defaults delete com.davehoag.photo-dedup.app 
+rm ~/Library/Application\ Support/photo-dedup/index.db

@@ -138,7 +138,7 @@ struct DuplicateBrowserView: View {
     /// Photos to display in the compare canvas
     private var displayPhotos: [PhotoInfo] {
         guard let photos = selectedGroup?.photos else { return [] }
-        if photos.count < 5 {
+        if photos.count <= 2 {
             return Array(photos.prefix(4))
         } else {
             // For 5+ photos, use scroll offset to determine visible window
@@ -779,13 +779,25 @@ struct DuplicateBrowserView: View {
 
                 // Photo overlay (shown on double-click)
                 if let photoId = overlayPhotoId,
-                   let photoIndex = displayPhotos.firstIndex(where: { $0.id == photoId }) {
-                    let photo = displayPhotos[photoIndex]
+                   let allPhotos = selectedGroup?.photos,
+                   let photoIndex = allPhotos.firstIndex(where: { $0.id == photoId }) {
+                    let photo = allPhotos[photoIndex]
                     PhotoOverlayView(
                         photo: photo,
                         photoNumber: photoIndex + 1,
+                        totalPhotos: allPhotos.count,
                         thumbnail: viewModel.thumbnail(for: photoId),
                         onDismiss: { overlayPhotoId = nil },
+                        onNext: {
+                            // Navigate to next photo (with wrap-around)
+                            let nextIndex = (photoIndex + 1) % allPhotos.count
+                            overlayPhotoId = allPhotos[nextIndex].id
+                        },
+                        onPrevious: {
+                            // Navigate to previous photo (with wrap-around)
+                            let prevIndex = (photoIndex - 1 + allPhotos.count) % allPhotos.count
+                            overlayPhotoId = allPhotos[prevIndex].id
+                        },
                         loadFullResolution: { [viewModel] in
                             await viewModel.loadFullResolutionImage(for: photoId)
                         }
@@ -853,7 +865,7 @@ struct DuplicateBrowserView: View {
             }
 
             // Center: Photo strip (only for groups with 5+ photos)
-            if group.photos.count >= 5 {
+            if group.photos.count > 2 {
                 Spacer()
 
                 PhotoStripWidget(
@@ -883,7 +895,7 @@ struct DuplicateBrowserView: View {
 
     @ViewBuilder
     private var browserCompareCanvasSection: some View {
-        if let group = selectedGroup, group.photos.count >= 5 {
+        if let group = selectedGroup, group.photos.count > 2 {
             // Scrollable canvas for large groups
             ScrollableCompareCanvas(
                 photos: allComparePhotoItems,
@@ -894,7 +906,8 @@ struct DuplicateBrowserView: View {
                 onToggleSelection: { photoId in
                     viewModel.togglePhotoSelection(photoId)
                 },
-                isProtectedGroup: isCurrentGroupProtected
+                isProtectedGroup: isCurrentGroupProtected,
+                isScrollEnabled: overlayPhotoId == nil
             )
         } else {
             // Standard canvas for small groups

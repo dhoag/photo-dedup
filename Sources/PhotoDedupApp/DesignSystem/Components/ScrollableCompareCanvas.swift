@@ -26,6 +26,9 @@ struct ScrollableCompareCanvas: View {
     /// When true, all photos are shown at full brightness and selection changes are ignored.
     var isProtectedGroup: Bool = false
 
+    /// Whether scroll wheel handling is enabled (set to false when overlay is showing)
+    var isScrollEnabled: Bool = true
+
     // MARK: - State
 
     @State private var containerWidth: CGFloat = 0
@@ -86,6 +89,9 @@ struct ScrollableCompareCanvas: View {
         .background(DesignTokens.Colors.surface)
         .clipShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.lg))
         .clipped()
+        #if os(macOS)
+        .photoScrollWheel(scrollOffset: $scrollOffset, photoCount: photos.count, enableWrapAround: true, isEnabled: isScrollEnabled)
+        #endif
     }
 
     // MARK: - Update Container Width

@@ -3,11 +3,15 @@ import AppKit
 
 /// Full-screen photo overlay shown on double-click.
 /// Displays a thumbnail initially, then loads and displays the full resolution image.
+/// Supports swipe gestures to navigate between photos.
 struct PhotoOverlayView: View {
     let photo: PhotoInfo
     let photoNumber: Int  // 1-based index (which photo in the group)
+    let totalPhotos: Int  // Total photos in the group (for navigation bounds)
     let thumbnail: NSImage?
     let onDismiss: () -> Void
+    var onNext: (() -> Void)?
+    var onPrevious: (() -> Void)?
 
     /// Async closure to load the full resolution image.
     var loadFullResolution: (() async -> NSImage?)?
@@ -94,6 +98,12 @@ struct PhotoOverlayView: View {
         .contentShape(Rectangle())
         .onTapGesture { onDismiss() }
         .gesture(MagnificationGesture().onChanged { _ in onDismiss() })
+        #if os(macOS)
+        .discreteSwipe(
+            onNext: { onNext?() },
+            onPrevious: { onPrevious?() }
+        )
+        #endif
         .task {
             // Load full resolution when overlay appears
             guard let loadFullResolution = loadFullResolution else { return }
