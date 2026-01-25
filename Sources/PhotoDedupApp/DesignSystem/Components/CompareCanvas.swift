@@ -159,7 +159,7 @@ struct CompareCanvas: View {
                 gridLayout
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(DesignTokens.Spacing.md)
         .background(DesignTokens.Colors.surface)
         .clipShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.lg))
@@ -189,15 +189,20 @@ struct CompareCanvas: View {
     @ViewBuilder
     private var gridLayout: some View {
         let columns = [
-            GridItem(.flexible(), spacing: DesignTokens.Spacing.md),
-            GridItem(.flexible(), spacing: DesignTokens.Spacing.md)
+            GridItem(.flexible(), spacing: DesignTokens.Spacing.md, alignment: .topLeading),
+            GridItem(.flexible(), spacing: DesignTokens.Spacing.md, alignment: .topLeading)
         ]
 
-        LazyVGrid(columns: columns, spacing: DesignTokens.Spacing.md) {
-            ForEach(photos) { photo in
-                photoPanel(photo: photo)
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
+            LazyVGrid(columns: columns, spacing: DesignTokens.Spacing.md) {
+                ForEach(photos) { photo in
+                    photoPanel(photo: photo)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                }
             }
+            Spacer(minLength: 0)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     // MARK: - Photo Panel

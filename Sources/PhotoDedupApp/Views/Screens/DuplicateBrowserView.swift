@@ -540,6 +540,11 @@ struct DuplicateBrowserView: View {
             }
         }
         .onChange(of: zoomLevel) { _, newLevel in
+            // Reset offset when returning to 100% zoom (acts like clicking reset)
+            if newLevel == 0 {
+                accumulatedOffset = .zero
+            }
+
             // Trigger full resolution loading when zoom exceeds 1.25x (zoomLevel > 0.5)
             let zoomThreshold: Double = 0.5
             if newLevel > zoomThreshold && !shouldLoadFullResolution {
@@ -711,13 +716,18 @@ struct DuplicateBrowserView: View {
                             height: accumulatedOffset.height + dragOffset.height
                         )
 
+                        // Use top-leading anchor when at initial position (no scroll, no pan)
+                        // This keeps the left edge of the first photo in frame when zooming
+                        let isAtInitialPosition = accumulatedOffset == .zero && photoScrollOffset == 0
+                        let zoomAnchor: UnitPoint = isAtInitialPosition ? .topLeading : .center
+
                         ZStack(alignment: .bottomTrailing) {
                             // Canvas container with clipping
                             browserCompareCanvasSection
-                                .frame(width: max(1, baseWidth), height: max(1, baseHeight))
-                                .scaleEffect(zoomScale, anchor: .center)
+                                .frame(width: max(1, baseWidth), height: max(1, baseHeight), alignment: .topLeading)
+                                .scaleEffect(zoomScale, anchor: zoomAnchor)
                                 .offset(totalOffset)
-                                .frame(width: geometry.size.width, height: geometry.size.height)
+                                .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
                                 .clipped()
                                 .contentShape(Rectangle()) // Make entire area draggable
                                 .gesture(

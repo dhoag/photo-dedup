@@ -4,12 +4,15 @@ import SwiftUI
 
 /// An overlay view that indicates a photo has been deselected for deletion.
 ///
-/// Displays a semi-transparent dark overlay with a red X icon in the top-right corner.
+/// Displays a semi-transparent dark overlay with a red border and "REMOVE" ribbon at the bottom.
 /// Apply this overlay to photos that the user has deselected (marked for deletion).
+///
+/// The design is color-blind friendly, using shape (border), text ("REMOVE"), and
+/// brightness (dimming) in addition to color.
 ///
 /// The overlay features smooth animations:
 /// - 0.15s fade animation for the dimming overlay
-/// - Scale animation for the red X icon appearance
+/// - Scale animation for the ribbon appearance
 ///
 /// Example:
 /// ```swift
@@ -39,33 +42,33 @@ struct DeselectedOverlay: View {
                 .opacity(hasAppeared ? 0.5 : 0.0)
                 .animation(.easeInOut(duration: animationDuration), value: hasAppeared)
 
-            // Red X icon in top-right corner with scale animation
+            // Bottom "REMOVE" ribbon with scale animation
             VStack {
-                HStack {
-                    Spacer()
-                    xMarkIcon
-                        .scaleEffect(hasAppeared ? 1.0 : 0.5)
-                        .opacity(hasAppeared ? 1.0 : 0.0)
-                        .animation(.easeOut(duration: animationDuration), value: hasAppeared)
-                }
                 Spacer()
+                HStack(spacing: 4) {
+                    Image(systemName: "trash.fill")
+                    Text("REMOVE")
+                }
+                .font(DesignTokens.Typography.metaMedium)
+                .foregroundColor(.white)
+                .padding(.horizontal, DesignTokens.Spacing.sm)
+                .padding(.vertical, DesignTokens.Spacing.xs)
+                .background(DesignTokens.Colors.dangerMuted)
+                .scaleEffect(hasAppeared ? 1.0 : 0.5)
+                .opacity(hasAppeared ? 1.0 : 0.0)
+                .animation(.easeOut(duration: animationDuration), value: hasAppeared)
             }
-            .padding(DesignTokens.Spacing.sm)
         }
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.sm)
+                .stroke(DesignTokens.Colors.dangerMuted, lineWidth: 3)
+                .opacity(hasAppeared ? 1.0 : 0.0)
+                .animation(.easeInOut(duration: animationDuration), value: hasAppeared)
+        )
         .onAppear {
             // Trigger animation on appear
             hasAppeared = true
         }
-    }
-
-    // MARK: - X Mark Icon
-
-    @ViewBuilder
-    private var xMarkIcon: some View {
-        Image(systemName: "xmark.circle.fill")
-            .font(.system(size: 28, weight: .medium))
-            .foregroundStyle(DesignTokens.Colors.dangerMuted)
-            .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
     }
 }
 
