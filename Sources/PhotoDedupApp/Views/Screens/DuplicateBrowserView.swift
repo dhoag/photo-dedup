@@ -602,94 +602,104 @@ struct DuplicateBrowserView: View {
                 .background(PDTokens.Colors.divider)
 
             // Group list
-            List(selection: Binding(
-                get: { viewModel.selectedGroupId },
-                set: { newValue in
-                    if let id = newValue {
-                        viewModel.selectGroup(id)
+            ScrollViewReader { scrollProxy in
+                List(selection: Binding(
+                    get: { viewModel.selectedGroupId },
+                    set: { newValue in
+                        if let id = newValue {
+                            viewModel.selectGroup(id)
+                        }
                     }
-                }
-            )) {
-                // Categories section
-                Section("Categories") {
-                Button {
-                    selectedCategory = .easy
-                } label: {
-                    HStack {
-                        Image(systemName: "doc.on.doc.fill")
-                            .foregroundColor(PDTokens.Colors.accent)
-                        Text("Easy")
-                        Spacer()
-                        Text("\(easyCount)")
-                            .foregroundColor(PDTokens.Colors.textSecondary)
-                            .font(PDTokens.Typography.meta)
+                )) {
+                    // Categories section
+                    Section("Categories") {
+                    Button {
+                        selectedCategory = .easy
+                    } label: {
+                        HStack {
+                            Image(systemName: "doc.on.doc.fill")
+                                .foregroundColor(PDTokens.Colors.accent)
+                            Text("Easy")
+                            Spacer()
+                            Text("\(easyCount)")
+                                .foregroundColor(PDTokens.Colors.textSecondary)
+                                .font(PDTokens.Typography.meta)
+                        }
                     }
-                }
-                .buttonStyle(.plain)
-                .listRowBackground(selectedCategory == .easy ? PDTokens.Colors.surface : Color.clear)
+                    .buttonStyle(.plain)
+                    .listRowBackground(selectedCategory == .easy ? PDTokens.Colors.surface : Color.clear)
 
-                Button {
-                    selectedCategory = .similar
-                } label: {
-                    HStack {
-                        Image(systemName: "photo.on.rectangle.angled")
-                            .foregroundColor(PDTokens.Colors.warningMuted)
-                        Text("Similar")
-                        Spacer()
-                        Text("\(similarCount)")
-                            .foregroundColor(PDTokens.Colors.textSecondary)
-                            .font(PDTokens.Typography.meta)
+                    Button {
+                        selectedCategory = .similar
+                    } label: {
+                        HStack {
+                            Image(systemName: "photo.on.rectangle.angled")
+                                .foregroundColor(PDTokens.Colors.warningMuted)
+                            Text("Similar")
+                            Spacer()
+                            Text("\(similarCount)")
+                                .foregroundColor(PDTokens.Colors.textSecondary)
+                                .font(PDTokens.Typography.meta)
+                        }
                     }
-                }
-                .buttonStyle(.plain)
-                .listRowBackground(selectedCategory == .similar ? PDTokens.Colors.surface : Color.clear)
+                    .buttonStyle(.plain)
+                    .listRowBackground(selectedCategory == .similar ? PDTokens.Colors.surface : Color.clear)
 
-                Button {
-                    selectedCategory = .protected
-                } label: {
-                    HStack {
-                        Image(systemName: "shield.fill")
-                            .foregroundColor(PDTokens.Colors.textSecondary)
-                        Text("Protected")
-                        Spacer()
-                        Text("\(protectedCount)")
-                            .foregroundColor(PDTokens.Colors.textSecondary)
-                            .font(PDTokens.Typography.meta)
+                    Button {
+                        selectedCategory = .protected
+                    } label: {
+                        HStack {
+                            Image(systemName: "shield.fill")
+                                .foregroundColor(PDTokens.Colors.textSecondary)
+                            Text("Protected")
+                            Spacer()
+                            Text("\(protectedCount)")
+                                .foregroundColor(PDTokens.Colors.textSecondary)
+                                .font(PDTokens.Typography.meta)
+                        }
                     }
+                    .buttonStyle(.plain)
+                    .listRowBackground(selectedCategory == .protected ? PDTokens.Colors.surface : Color.clear)
                 }
-                .buttonStyle(.plain)
-                .listRowBackground(selectedCategory == .protected ? PDTokens.Colors.surface : Color.clear)
-            }
 
-            // Groups section
-            Section("Groups") {
-                if viewModel.isLoading {
-                    HStack {
-                        Spacer()
-                        ProgressView()
-                            .scaleEffect(0.8)
-                        Spacer()
-                    }
-                    .listRowBackground(Color.clear)
-                } else if filteredGroups.isEmpty {
-                    Text("No groups found")
-                        .foregroundColor(PDTokens.Colors.textTertiary)
-                        .font(PDTokens.Typography.body)
+                // Groups section
+                Section("Groups") {
+                    if viewModel.isLoading {
+                        HStack {
+                            Spacer()
+                            ProgressView()
+                                .scaleEffect(0.8)
+                            Spacer()
+                        }
                         .listRowBackground(Color.clear)
-                } else {
-                    ForEach(filteredGroups) { group in
-                        BrowserGroupRow(
-                            group: group,
-                            thumbnailProvider: { viewModel.thumbnail(for: $0) },
-                            thumbnailUpdateToken: viewModel.thumbnailUpdateToken
-                        )
-                        .tag(group.id)
+                    } else if filteredGroups.isEmpty {
+                        Text("No groups found")
+                            .foregroundColor(PDTokens.Colors.textTertiary)
+                            .font(PDTokens.Typography.body)
+                            .listRowBackground(Color.clear)
+                    } else {
+                        ForEach(filteredGroups) { group in
+                            BrowserGroupRow(
+                                group: group,
+                                thumbnailProvider: { viewModel.thumbnail(for: $0) },
+                                thumbnailUpdateToken: viewModel.thumbnailUpdateToken
+                            )
+                            .tag(group.id)
+                            .id(group.id)
+                        }
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
+            .onChange(of: viewModel.selectedGroupId) { _, newId in
+                if let newId = newId {
+                    withAnimation {
+                        scrollProxy.scrollTo(newId, anchor: .center)
                     }
                 }
             }
         }
-        .listStyle(.sidebar)
-        .scrollContentBackground(.hidden)
         }
         .background(PDTokens.Colors.surfaceAlt)
     }

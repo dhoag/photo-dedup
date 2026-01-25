@@ -1,21 +1,22 @@
 ---
-date: 2026-01-23T14:49:15Z
+date: 2026-01-24T10:30:00Z
 researcher: Claude
-git_commit: aa207432bab74f893e6a5371312261307e331a22
+git_commit: 55ccb68b255f06fd30b9c0ec932055cb6525abae
 branch: main
 repository: photo-dedup
 topic: "UI Design - Architecture, Flow, and Implementation"
-tags: [research, codebase, ui, ux, navigation, screens, workflow, state-management]
+tags: [research, codebase, ui, ux, navigation, screens, workflow, state-management, multi-select, protected-groups]
 status: complete
-last_updated: 2026-01-23
+last_updated: 2026-01-24
 last_updated_by: Claude
+last_updated_note: "Added multi-select, protected groups, and partial delete features"
 ---
 
 # UI Design - Architecture, Flow, and Implementation
 
-**Date**: 2026-01-23T14:49:15Z
+**Date**: 2026-01-24T10:30:00Z
 **Researcher**: Claude
-**Git Commit**: aa207432bab74f893e6a5371312261307e331a22
+**Git Commit**: 55ccb68b255f06fd30b9c0ec932055cb6525abae
 **Branch**: main
 **Repository**: photo-dedup
 
@@ -26,6 +27,8 @@ Photo Dedup uses a five-stage journey system that guides users from first launch
 - Observable state management using Swift's `@Observable` macro
 - A comprehensive design token system for visual consistency
 - Full keyboard shortcut support for power users
+- **Multi-select photo management** within duplicate groups
+- **Protected groups** feature for preserving photos
 
 ## File Structure
 
@@ -34,18 +37,18 @@ Sources/PhotoDedupApp/
 ├── PhotoDedupApp.swift                 # App entry point
 ├── State/
 │   ├── AppState.swift                  # Unified app state container
-│   └── JourneyState.swift              # Journey stage machine
+│   └── JourneyState.swift              # Journey stage machine + protected count
 ├── Views/
 │   ├── RootView.swift                  # Root coordinator (stage routing)
 │   └── Screens/
 │       ├── WelcomeView.swift           # Stage 0: Welcome
 │       ├── ScanProgressView.swift      # Stage 1: Scanning
 │       ├── ResultsSummaryView.swift    # Stage 2: Results summary
-│       ├── DuplicateBrowserView.swift  # Stage 3: Review
+│       ├── DuplicateBrowserView.swift  # Stage 3: Review (multi-select enabled)
 │       └── PostRunSummaryView.swift    # Stage 4: Post-run summary
 ├── ViewModels/
 │   ├── ScanViewModel.swift             # Scan operations
-│   └── DuplicatesViewModel.swift       # Duplicate groups management
+│   └── DuplicatesViewModel.swift       # Duplicate groups, selection, protection
 ├── DesignSystem/
 │   ├── Tokens.swift                    # Colors, typography, spacing
 │   ├── ButtonStyles.swift              # Primary, secondary, tertiary
@@ -54,6 +57,8 @@ Sources/PhotoDedupApp/
 │       ├── ProgressStepper.swift       # Multi-step progress
 │       ├── CompareCanvas.swift         # Photo comparison (2-4 photos)
 │       ├── ScrollableCompareCanvas.swift # Photo comparison (5+ photos)
+│       ├── DeselectedOverlay.swift     # Visual indicator for deletion candidates
+│       ├── GroupStatusIndicator.swift  # Protection/review status icons
 │       ├── InspectorPanel.swift        # "Why this recommendation?"
 │       ├── RuleBlock.swift             # Trust dashboard rules
 │       ├── ToastView.swift             # Undo notifications
@@ -182,9 +187,10 @@ This is the primary workspace where users make decisions.
 - Categories section:
   - "Easy" with count of exact match groups
   - "Similar" with count of visual match groups
+  - "Protected" with count of protected groups (shield icon)
 - Groups list (filtered by category):
   - Thumbnail, group ID, mode badge, photo count
-  - Reviewed indicator checkmark
+  - GroupStatusIndicator showing review/protection status
 
 **Main Area Content**:
 - Group header: ID, mode badge, item count, progress counter
@@ -192,36 +198,155 @@ This is the primary workspace where users make decisions.
 - CompareCanvas/ScrollableCompareCanvas: Photo comparison with metadata overlays
 - Zoom controls: +/- buttons, percentage display, reset button
 - Decision bar:
-  - "Keep 1", "Keep 2", etc. buttons (primary/secondary styling)
-  - "Skip" button
-  - "Clean" button showing count and size
+  - "Keep All" / "Unprotect" buttons (protection controls)
+  - "Previous" / "Next" navigation buttons
 - "Why this recommendation?" link → toggles inspector
 
 **Inspector Panel**:
 - Match type info (similarity score for visual matches)
 - Quality factors comparison
 - Recommended photo details
+- Current selection summary (photos to keep/delete, space to free)
 
-**Keyboard Shortcuts**:
+---
+
+## Multi-Select Photo Management
+
+### Selection Model
+
+Each duplicate group tracks which photos are selected via `selectedPhotoIds: Set<String>`:
+- **Selected photos** = In the set = Will be kept
+- **Deselected photos** = NOT in the set = Marked for deletion
+- **Constraint**: At least one photo must remain selected per group
+
+### Selection Interactions
+
+**Single Click** (on photo):
+- Toggles photo selection state
+- 250ms delay to distinguish from double-click
+- Disabled for protected groups
+
+**Double Click** (on photo):
+- Opens full-screen photo overlay for detailed viewing
+- Cancels any pending single-click toggle
+
+**Keyboard Shortcuts** (`1`-`9`):
+- Toggle selection for photo at that position
+- Disabled for protected groups
+
+### Visual Feedback
+
+**DeselectedOverlay Component** (`DeselectedOverlay.swift`):
+Applied to photos marked for deletion:
+- Semi-transparent dark overlay (50% opacity)
+- Red border (3px, danger color)
+- "REMOVE" ribbon with trash icon at bottom
+- Animated entrance (0.15s): fade + scale from 0.5 to 1.0
+- Color-blind friendly: uses shape, text, brightness, and color
+
+**Selection State in Canvas**:
+- Shortcut badges (1-4) shown in top-left corner
+- Recommendation badge ("Recommended") in top-right
+- Hover effect shows accent border (disabled for protected groups)
+
+---
+
+## Protected Groups Feature
+
+### What is a Protected Group?
+
+A protected group is marked as "Keep All" - all photos in the group will be preserved and the group is excluded from batch deletion operations.
+
+### Protection States
+
+| State | Icon | Location | Behavior |
+|-------|------|----------|----------|
+| Unprotected | None | Easy/Similar category | Normal selection/deletion |
+| Protected | Shield (filled) | Protected category | Selection locked, all photos kept |
+
+### User Interactions
+
+**Protect a Group**:
+- Click "Keep All" button in decision bar
+- Press `A` keyboard shortcut
+- Group moves to "Protected" category
+- All photos reset to selected state
+- Auto-navigates to next group
+
+**Unprotect a Group**:
+- Click "Unprotect" button in decision bar
+- Press `U` keyboard shortcut
+- Group returns to original category (Easy/Similar)
+- All photos reset to selected state
+
+### Visual Indicators
+
+**Sidebar**:
+- Protected category with shield icon and count
+- GroupStatusIndicator shows blue shield for protected groups
+
+**Main Canvas**:
+- Shortcut number badges hidden
+- No deselected overlays (all photos at full brightness)
+- No hover border effects
+- Accessibility hints indicate protection status
+
+---
+
+## Partial Delete Behavior
+
+When a batch deletion is executed and not all photos in a group are deleted:
+
+1. **If 2+ photos remain**: Group becomes protected
+   - Moves to Protected category
+   - Remaining photos saved as protected
+   - Review status reset to `.unreviewed`
+
+2. **If <2 photos remain**: Group is removed entirely
+
+This ensures users can review remaining photos before any further action.
+
+---
+
+## Keyboard Shortcuts
+
+### Photo Selection
 
 | Key | Action |
 |-----|--------|
-| `1`/`2`/`3`/`4` | Keep photo at index |
-| `S` | Skip group |
-| `Return` | Keep photo 1 (default) |
+| `1`-`9` | Toggle selection for photo at index |
+| `A` | Keep All (protect group) |
+| `U` | Unprotect group |
+
+### Navigation
+
+| Key | Action |
+|-----|--------|
+| `↑` / `←` | Previous group |
+| `↓` / `→` | Next group |
+| `Return` | Next group (confirm action) |
+
+### View Controls
+
+| Key | Action |
+|-----|--------|
 | `Space` | Quick Look preview |
-| `↑` | Previous group |
-| `↓` | Next group |
 | `=` | Zoom in |
 | `-` | Zoom out |
 | `0` | Reset zoom/pan |
 | `Cmd+I` | Toggle inspector |
 
-**State Dependencies**:
-- `@State private var viewModel = DuplicatesViewModel()`
-- `@State private var zoomLevel`, `dragOffset`, `accumulatedOffset`
-- `@State private var photoScrollOffset` (for 5+ photo groups)
-- `@State private var overlayPhotoId` (full-screen preview)
+### Global Navigation
+
+| Shortcut | Action |
+|----------|--------|
+| `Cmd+1` | Navigate to Home |
+| `Cmd+2` | Navigate to Results |
+| `Cmd+3` | Navigate to Review |
+| `Cmd+4` | Navigate to Summary |
+| `Cmd+Shift+R` | Rescan |
+| `Cmd+L` | Toggle Sidebar |
+| `Cmd+F` | Find (focus search) |
 
 ---
 
@@ -287,7 +412,14 @@ enum JourneyStage: String, Codable, CaseIterable {
 - `scanTypes` - Set of selected scan types (.easy, .similar)
 - `similarityThreshold` - Value 0.80-0.99
 - `hasPriorScanResults` - Enables navigation to post-welcome stages
+- `protectedGroupCount` - Count of protected groups (persisted)
 - `sidebarVisible`, `inspectorVisible` - UI state
+
+**Protected Group Count Management**:
+- `incrementProtectedGroupCount()` - Called when group is protected
+- `decrementProtectedGroupCount()` - Called when group is unprotected
+- `refreshProtectedGroupCount()` - Syncs from database
+- Count persisted to UserDefaults and synced with database on launch
 
 **Transition Validation** (`canTransition(to:)`):
 - From any stage → `.welcome` (always allowed)
@@ -297,9 +429,30 @@ enum JourneyStage: String, Codable, CaseIterable {
 - Other transitions follow logical flow
 
 **Persistence**:
-- Saves to UserDefaults: stage, scan types, threshold, UI state
+- Saves to UserDefaults: stage, scan types, threshold, UI state, protected count
 - Restores on app launch
 - Opens to `.resultsSummary` if prior results exist
+
+### GroupInfo Selection State (`DuplicatesViewModel.swift`)
+
+Each group tracks its selection state:
+
+```swift
+struct GroupInfo {
+    var reviewStatus: ReviewStatus      // .unreviewed, .skipped, .reviewed
+    var selectedPhotoIds: Set<String>   // Photos to keep
+    var isProtected: Bool { group.protectionStatus == .protected }
+
+    var deselectedPhotos: [PhotoInfo]   // Computed: photos NOT in selectedPhotoIds
+}
+```
+
+**Selection Flow**:
+1. User toggles photo via click or keyboard
+2. `togglePhotoSelection()` validates (not protected, not last photo)
+3. Updates `selectedPhotoIds` set
+4. Determines review status (deselections → `.reviewed`, none → `.skipped`)
+5. Persists to database immediately
 
 ### State Injection
 
@@ -351,19 +504,6 @@ Note: `.scanning` is excluded (transient state).
 - **Enabled**: Secondary text, clickable
 - **Disabled**: Dimmed, not clickable
 
-### Global Keyboard Shortcuts (`Sources/PhotoDedupApp/Commands/KeyboardCommands.swift`)
-
-| Shortcut | Action |
-|----------|--------|
-| `Cmd+1` | Navigate to Home |
-| `Cmd+2` | Navigate to Results |
-| `Cmd+3` | Navigate to Review |
-| `Cmd+4` | Navigate to Summary |
-| `Cmd+Shift+R` | Rescan |
-| `Cmd+L` | Toggle Sidebar |
-| `Cmd+I` | Toggle Inspector |
-| `Cmd+F` | Find (focus search) |
-
 ---
 
 ## Design System
@@ -409,6 +549,8 @@ Button("Action") { }.pdTertiary()
 | `ProgressStepper` | Vertical multi-step progress indicator |
 | `CompareCanvas` | Side-by-side photo comparison (2-4 photos) |
 | `ScrollableCompareCanvas` | Horizontally scrollable comparison (5+ photos) |
+| `DeselectedOverlay` | Visual indicator for photos marked for deletion |
+| `GroupStatusIndicator` | Protection/review status icons in sidebar |
 | `InspectorPanel` | Side panel for contextual information |
 | `PhotoStripWidget` | Thumbnail strip with draggable selection |
 | `ToastView` | Bottom notification with optional undo |
@@ -427,12 +569,20 @@ Manages scan operations:
 
 ### DuplicatesViewModel (`Sources/PhotoDedupApp/ViewModels/DuplicatesViewModel.swift`)
 
-Manages duplicate group browsing:
+Manages duplicate group browsing and selection:
 - Groups: `groups`, `selectedGroupId`, `reviewedGroupIds`
 - Thumbnails: Cache with background loading
-- Actions: `loadGroups()`, `swapKeeper()`, `confirmGroup()`, `skipGroup()`
-- Deletion: `cleanAllReviewedGroups()`, `deleteBatchImmediately()`
-- Undo: Deferred deletion with toast notifications
+- **Selection**: `togglePhotoSelection()`, `togglePhotoSelectionByIndex()`
+- **Protection**: `protectGroup()`, `unprotectGroup()`
+- Navigation: `moveToNextGroup()`, `moveToPreviousGroup()`
+- Deletion: `cleanBatch()` with partial delete handling
+- Statistics: `pendingDeletionCount`, `pendingDeletionSize`
+
+**Key Methods**:
+- `togglePhotoSelection(photoId)` - Toggle individual photo, prevents last photo deselection
+- `protectGroup(groupId)` - Mark as "Keep All", move to Protected category
+- `unprotectGroup(groupId)` - Remove protection, return to original category
+- `saveCurrentGroupState()` - Auto-save selection when navigating away
 
 ---
 
@@ -443,8 +593,10 @@ Manages duplicate group browsing:
 3. **Keyboard-First**: Full keyboard navigation for power users
 4. **Undo Always Available**: Recovery path visible at deletion points
 5. **Two-Tier Detection**: Easy (exact) vs Similar (visual) kept separate
-6. **Batch Clean**: Clean button applies decisions to all reviewed groups
-7. **Consistent Layout**: Zoom controls stay fixed, reset button always visible
+6. **Multi-Select Control**: Users choose exactly which photos to keep/delete
+7. **Protected Groups**: "Keep All" option for photos users want to preserve
+8. **Partial Delete Safety**: Groups with remaining photos become protected
+9. **Consistent Layout**: Zoom controls stay fixed, reset button always visible
 
 ---
 
@@ -473,8 +625,15 @@ Manages duplicate group browsing:
 ### State Management
 - `Sources/PhotoDedupApp/State/JourneyState.swift:9-24` - Journey stage enum
 - `Sources/PhotoDedupApp/State/JourneyState.swift:136-187` - Transition validation
+- `Sources/PhotoDedupApp/State/JourneyState.swift:214-236` - Protected count methods
 - `Sources/PhotoDedupApp/State/AppState.swift:246-408` - Unified state
 
-### View Models
-- `Sources/PhotoDedupApp/ViewModels/ScanViewModel.swift` - Scan operations
-- `Sources/PhotoDedupApp/ViewModels/DuplicatesViewModel.swift` - Groups management
+### Selection & Protection
+- `Sources/PhotoDedupApp/ViewModels/DuplicatesViewModel.swift:78-141` - GroupInfo with selection
+- `Sources/PhotoDedupApp/ViewModels/DuplicatesViewModel.swift:1006-1064` - togglePhotoSelection
+- `Sources/PhotoDedupApp/ViewModels/DuplicatesViewModel.swift:1090-1174` - protect/unprotect
+
+### Visual Components
+- `Sources/PhotoDedupApp/DesignSystem/Components/CompareCanvas.swift` - Photo canvas
+- `Sources/PhotoDedupApp/DesignSystem/Components/DeselectedOverlay.swift` - Deletion indicator
+- `Sources/PhotoDedupApp/DesignSystem/Components/GroupStatusIndicator.swift` - Status icons

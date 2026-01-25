@@ -676,12 +676,17 @@ public final class DuplicateFinder: @unchecked Sendable {
         // Step 7: Process and merge groups
         logger.info("Processing duplicate groups")
 
-        // Process exact duplicate groups
+        // Get max existing groupId from database (includes protected groups that weren't deleted)
+        // This prevents ID collisions when rescanning with different thresholds
+        let maxGroupId = try database.getMaxGroupId() ?? 0
+        logger.info("Max existing groupId in database: \(maxGroupId)")
+
+        // Process exact duplicate groups - start after max existing ID
         var allGroups: [DuplicateGroup] = try await processDuplicateGroups(
             duplicateGroups: exactDuplicateGroups,
             photosDict: photosDict,
             mode: .exact,
-            startingGroupId: 1,
+            startingGroupId: maxGroupId + 1,
             similarity: nil
         )
 
@@ -693,7 +698,8 @@ public final class DuplicateFinder: @unchecked Sendable {
                 exactGroupPhotoIds: photosInExactGroups
             )
 
-            let startingId = Int64(allGroups.count + 1)
+            // Continue from where exact groups left off (after max DB ID + exact groups count)
+            let startingId = maxGroupId + Int64(allGroups.count) + 1
             for (index, group) in filteredVisualGroups.enumerated() {
                 let groupKey = "visual_\(index)"
                 let similarity = visualSimilarities[groupKey]
@@ -709,13 +715,22 @@ public final class DuplicateFinder: @unchecked Sendable {
             }
         }
 
-        // Step 8: Clear old groups for this mode and save new results
-        // This preserves results from other scan modes
+        // Step 8: Clear old groups and save new results
+        // For full mode, clear both exact and visual groups since we recreate exact groups too
+        // For exact mode, only clear exact groups (preserve visual groups from prior full scans)
         logger.info("Saving results to database")
-        try database.clearDuplicateGroups(mode: mode)
+        if mode == .full {
+            try database.clearDuplicateGroups(mode: .exact)
+            try database.clearDuplicateGroups(mode: .full)
+        } else {
+            try database.clearDuplicateGroups(mode: mode)
+        }
 
         if !allGroups.isEmpty {
             try database.saveDuplicateGroups(allGroups)
+            // Reset selection state for all newly created groups to ensure fresh state
+            let newGroupIds = allGroups.map { $0.groupId }
+            try database.resetGroupSelectionState(groupIds: newGroupIds)
         }
 
         // Save photos with hashes and embeddings

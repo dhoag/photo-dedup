@@ -469,11 +469,18 @@ extension DatabaseManager {
 
     /// Saves multiple duplicate groups with their members.
     /// - Parameter groups: The duplicate groups to save.
+    /// - Note: This method deletes existing members for each group before saving new ones
+    ///   to prevent stale members from persisting when a group is re-used.
     public func saveDuplicateGroups(_ groups: [DuplicateGroup]) throws {
         let db = try writer()
         try db.write { db in
             for group in groups {
                 try group.save(db)
+                // Delete existing members before saving new ones
+                // This prevents stale members from persisting when group IDs are reused
+                try GroupMember
+                    .filter(GroupMember.Columns.groupId == group.groupId)
+                    .deleteAll(db)
                 for member in group.members {
                     try member.save(db)
                 }
@@ -519,13 +526,26 @@ extension DatabaseManager {
         }
     }
 
-    /// Deletes all duplicate groups and their members.
+    /// Deletes all duplicate groups and their members, preserving protected groups.
     public func deleteAllDuplicateGroups() throws {
         let db = try writer()
         try db.write { db in
-            // Delete members first (no foreign key, but for data integrity)
-            try GroupMember.deleteAll(db)
-            try DuplicateGroup.deleteAll(db)
+            // Find non-protected group IDs
+            let groupIds = try Int64.fetchAll(db, sql: """
+                SELECT groupId FROM duplicate_groups WHERE protectionStatus != 'protected'
+            """)
+
+            guard !groupIds.isEmpty else { return }
+
+            // Delete members of non-protected groups
+            try GroupMember
+                .filter(groupIds.contains(GroupMember.Columns.groupId))
+                .deleteAll(db)
+
+            // Delete the non-protected groups
+            try DuplicateGroup
+                .filter(groupIds.contains(DuplicateGroup.Columns.groupId))
+                .deleteAll(db)
         }
     }
 
@@ -541,9 +561,10 @@ extension DatabaseManager {
 
         let db = try writer()
         try db.write { db in
-            // Find groups matching the mode
+            // Find groups matching the mode, excluding protected groups
             let groupIds = try Int64.fetchAll(db, sql: """
-                SELECT groupId FROM duplicate_groups WHERE mode = ?
+                SELECT groupId FROM duplicate_groups
+                WHERE mode = ? AND protectionStatus != 'protected'
             """, arguments: [mode.rawValue])
 
             guard !groupIds.isEmpty else { return }
@@ -557,6 +578,25 @@ extension DatabaseManager {
             try DuplicateGroup
                 .filter(groupIds.contains(DuplicateGroup.Columns.groupId))
                 .deleteAll(db)
+        }
+    }
+
+    /// Resets selection state for newly created groups.
+    /// Sets selectedPhotoIds to NULL so UI defaults to "all selected".
+    public func resetGroupSelectionState(groupIds: [Int64]) throws {
+        guard !groupIds.isEmpty else { return }
+
+        let db = try writer()
+        try db.write { db in
+            let placeholders = groupIds.map { _ in "?" }.joined(separator: ", ")
+            try db.execute(
+                sql: """
+                    UPDATE duplicate_groups
+                    SET selectedPhotoIds = NULL, reviewStatus = 'unreviewed'
+                    WHERE groupId IN (\(placeholders))
+                """,
+                arguments: StatementArguments(groupIds)
+            )
         }
     }
 
@@ -607,6 +647,14 @@ extension DatabaseManager {
         let db = try writer()
         try db.write { db in
             try member.save(db)
+        }
+    }
+
+    /// Returns the maximum groupId in the database, or nil if no groups exist.
+    public func getMaxGroupId() throws -> Int64? {
+        let db = try writer()
+        return try db.read { db in
+            try Int64.fetchOne(db, sql: "SELECT MAX(groupId) FROM duplicate_groups")
         }
     }
 
