@@ -611,8 +611,14 @@ public final class DuplicateFinder: @unchecked Sendable {
             }
 
             // Find visually similar photos
-            progress.phase = .grouping
-            progressHandler(progress)
+            // Create new progress for grouping phase (processed starts at 0, total is embedding count)
+            let groupingProgress = ScanProgress(
+                totalPhotos: embeddings.count,
+                processedPhotos: 0,
+                phase: .grouping,
+                startedAt: progress.startedAt
+            )
+            progressHandler(groupingProgress)
 
             logger.info("Finding visually similar photos with threshold \(similarityThreshold)")
 
@@ -844,10 +850,30 @@ public final class DuplicateFinder: @unchecked Sendable {
         // Process new/modified assets
         if !assetsToProcess.isEmpty {
             // Create Photo models for ALL assets to process (needed for photosDict)
+            // Report progress during metadata loading (loadingModels phase)
+            let loadingModelsProgress = ScanProgress(
+                totalPhotos: assetsToProcess.count,
+                processedPhotos: 0,
+                phase: .loadingModels,
+                startedAt: initialProgress.startedAt
+            )
+            progressHandler(loadingModelsProgress)
+
             let metadataStartTime = Date()
-            for asset in assetsToProcess {
+            for (index, asset) in assetsToProcess.enumerated() {
                 let photo = photoLibrary.createPhotoModel(from: asset)
                 photosDict[asset.localIdentifier] = photo
+
+                // Report progress every 10 assets or at completion
+                if (index + 1) % 10 == 0 || index == assetsToProcess.count - 1 {
+                    let loadingUpdate = ScanProgress(
+                        totalPhotos: assetsToProcess.count,
+                        processedPhotos: index + 1,
+                        phase: .loadingModels,
+                        startedAt: initialProgress.startedAt
+                    )
+                    progressHandler(loadingUpdate)
+                }
             }
             let metadataDuration = Date().timeIntervalSince(metadataStartTime)
             logger.info("Created metadata for \(assetsToProcess.count) photos in \(String(format: "%.2f", metadataDuration))s")

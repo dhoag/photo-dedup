@@ -70,6 +70,8 @@ final class ScanState {
             return "Preparing photos..."
         case .loading:
             return "Loading photos..."
+        case .loadingModels:
+            return "Loading photo metadata..."
         case .hashing:
             return "Analyzing photos (\(progress.processedPhotos)/\(progress.totalPhotos))..."
         case .embedding:

@@ -263,8 +263,12 @@ public final class SimilarityEngine: @unchecked Sendable {
         using photoLibrary: PhotoLibraryManager
     ) async -> EmbeddingResult {
         do {
-            let data = try await photoLibrary.fetchImageData(for: asset)
-            let embedding = try await generateEmbedding(for: data)
+            // Use fetchImageDataWithFallback to avoid hanging on iCloud downloads
+            let fetchResult = try await photoLibrary.fetchImageDataWithFallback(
+                for: asset,
+                allowThumbnailFallback: true
+            )
+            let embedding = try await generateEmbedding(for: fetchResult.data)
             return EmbeddingResult(assetId: asset.localIdentifier, embedding: embedding)
         } catch {
             return EmbeddingResult(

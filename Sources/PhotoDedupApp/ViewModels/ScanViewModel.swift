@@ -87,6 +87,8 @@ final class ScanViewModel {
             return "Preparing..."
         case .loading:
             return "Loading photos..."
+        case .loadingModels:
+            return "Loading photo metadata..."
         case .hashing:
             return "Loading and hashing..."
         case .embedding:
@@ -139,6 +141,33 @@ final class ScanViewModel {
     /// Whether embedding phase is enabled (true for full mode).
     var isEmbeddingEnabled: Bool {
         mode == .full
+    }
+
+    // MARK: - Cache Counts
+
+    /// Number of photos with cached hashes.
+    var hashingCachedCount: Int {
+        progress?.cachedHashCount ?? 0
+    }
+
+    /// Number of photos needing new hashes.
+    var hashingNewCount: Int {
+        progress?.newHashCount ?? 0
+    }
+
+    /// Number of photos with cached embeddings.
+    var embeddingCachedCount: Int {
+        progress?.cachedEmbeddingCount ?? 0
+    }
+
+    /// Number of photos needing new embeddings.
+    var embeddingNewCount: Int {
+        progress?.newEmbeddingCount ?? 0
+    }
+
+    /// Total photo count for preparing step.
+    var preparingTotalCount: Int {
+        progress?.totalPhotos ?? 0
     }
 
     // MARK: - Actions

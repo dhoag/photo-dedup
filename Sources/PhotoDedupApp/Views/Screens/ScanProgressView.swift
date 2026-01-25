@@ -21,7 +21,9 @@ struct ScanProgressView: View {
 
     private let steps = [
         "Preparing photos",
-        "Analyzing visual similarity",
+        "Loading models",
+        "Computing hashes",
+        "Analyzing similarity",
         "Grouping duplicates"
     ]
 
@@ -39,14 +41,8 @@ struct ScanProgressView: View {
                     .frame(height: PDTokens.Spacing.xl)
 
                 if hasStarted {
-                    // Progress stepper (only after scan starts)
-                    progressStepperSection
-
-                    Spacer()
-                        .frame(height: PDTokens.Spacing.lg)
-
-                    // Progress details
-                    progressDetailsSection
+                    // Progress stepper with inline progress (only after scan starts)
+                    progressStepperSection(appState: appState)
 
                     Spacer()
                         .frame(height: PDTokens.Spacing.lg)
@@ -139,55 +135,19 @@ struct ScanProgressView: View {
     // MARK: - Progress Stepper Section
 
     @ViewBuilder
-    private var progressStepperSection: some View {
+    private func progressStepperSection(appState: AppState) -> some View {
         VStack(spacing: PDTokens.Spacing.lg) {
             ProgressStepper(
                 steps: steps,
                 activeStepIndex: activeStepIndex,
-                percentByStep: percentByStep
+                percentByStep: percentByStep,
+                stepInfo: stepProgressInfo(appState: appState)
             )
         }
         .padding(PDTokens.Spacing.lg)
         .background(PDTokens.Colors.surface)
         .clipShape(RoundedRectangle(cornerRadius: PDTokens.Radius.md))
         .frame(maxWidth: 400)
-    }
-
-    // MARK: - Progress Details Section
-
-    @ViewBuilder
-    private var progressDetailsSection: some View {
-        if let progress = scanViewModel.progress {
-            VStack(spacing: PDTokens.Spacing.sm) {
-                // Overall progress bar
-                ProgressView(value: progress.progress)
-                    .progressViewStyle(.linear)
-                    .tint(PDTokens.Colors.accent)
-                    .frame(maxWidth: 400)
-
-                // Progress stats
-                HStack {
-                    Text("\(progress.processedPhotos) of \(progress.totalPhotos) photos")
-                        .font(PDTokens.Typography.meta)
-                        .foregroundColor(PDTokens.Colors.textSecondary)
-
-                    Spacer()
-
-                    Text("\(Int(progress.progress * 100))%")
-                        .font(PDTokens.Typography.metaMedium)
-                        .foregroundColor(PDTokens.Colors.accent)
-                        .monospacedDigit()
-                }
-                .frame(maxWidth: 400)
-
-                // Estimated time remaining
-                if let eta = scanViewModel.estimatedTimeRemaining {
-                    Text("Estimated time remaining: \(eta)")
-                        .font(PDTokens.Typography.meta)
-                        .foregroundColor(PDTokens.Colors.textTertiary)
-                }
-            }
-        }
     }
 
     // MARK: - Helper Text Section
@@ -250,12 +210,16 @@ struct ScanProgressView: View {
         switch progress.phase {
         case .preparing, .loading:
             return 0
-        case .hashing, .embedding:
+        case .loadingModels:
             return 1
-        case .grouping:
+        case .hashing:
             return 2
+        case .embedding:
+            return 3
+        case .grouping:
+            return 4
         case .complete:
-            return 3 // All steps completed
+            return 5 // All steps completed
         }
     }
 
@@ -265,14 +229,154 @@ struct ScanProgressView: View {
 
         switch progress.phase {
         case .preparing, .loading:
-            return [progress.progress, 0.0, 0.0]
-        case .hashing, .embedding:
-            return [1.0, progress.progress, 0.0]
+            return [progress.progress, 0.0, 0.0, 0.0, 0.0]
+        case .loadingModels:
+            return [1.0, progress.progress, 0.0, 0.0, 0.0]
+        case .hashing:
+            return [1.0, 1.0, progress.progress, 0.0, 0.0]
+        case .embedding:
+            return [1.0, 1.0, 1.0, progress.progress, 0.0]
         case .grouping:
-            return [1.0, 1.0, progress.progress]
+            return [1.0, 1.0, 1.0, 1.0, progress.progress]
         case .complete:
-            return [1.0, 1.0, 1.0]
+            return [1.0, 1.0, 1.0, 1.0, 1.0]
         }
+    }
+
+    /// Builds step progress info for the ProgressStepper with cached/new counts.
+    private func stepProgressInfo(appState: AppState) -> [StepProgressInfo] {
+        guard let progress = scanViewModel.progress else {
+            return [.empty, .empty, .empty, .empty, .empty]
+        }
+
+        let isEmbeddingSkipped = !appState.journey.scanTypes.contains(.similar)
+
+        // Step 0: Preparing photos
+        let preparingInfo: StepProgressInfo
+        if activeStepIndex == 0 {
+            // Active - show loading progress
+            preparingInfo = StepProgressInfo(
+                processed: progress.processedPhotos,
+                newCount: max(progress.totalPhotos, 1),
+                cachedCount: 0,
+                isSkipped: false
+            )
+        } else {
+            // Completed
+            preparingInfo = StepProgressInfo(
+                processed: progress.totalPhotos,
+                newCount: progress.totalPhotos,
+                cachedCount: 0,
+                isSkipped: false
+            )
+        }
+
+        // Step 1: Loading models (photo metadata)
+        let loadingModelsInfo: StepProgressInfo
+        if activeStepIndex < 1 {
+            loadingModelsInfo = .empty
+        } else if activeStepIndex == 1 {
+            // Active - show simple processed/total
+            loadingModelsInfo = StepProgressInfo(
+                processed: progress.processedPhotos,
+                newCount: max(progress.totalPhotos, 1),
+                cachedCount: 0,
+                isSkipped: false
+            )
+        } else {
+            // Completed
+            loadingModelsInfo = StepProgressInfo(
+                processed: progress.totalPhotos,
+                newCount: progress.totalPhotos,
+                cachedCount: 0,
+                isSkipped: false
+            )
+        }
+
+        // Step 2: Computing hashes
+        let hashingInfo: StepProgressInfo
+        if activeStepIndex < 2 {
+            hashingInfo = .empty
+        } else if activeStepIndex == 2 {
+            // Active hashing step
+            let newCount = scanViewModel.hashingNewCount
+            let cachedCount = scanViewModel.hashingCachedCount
+            // Extract hashing-specific completed count from processedPhotos
+            // processedPhotos = cachedHashCount + completed
+            let completed = max(0, progress.processedPhotos - cachedCount)
+            let processed = min(completed, max(newCount, 1))
+            hashingInfo = StepProgressInfo(
+                processed: processed,
+                newCount: newCount > 0 ? newCount : progress.totalPhotos,
+                cachedCount: cachedCount,
+                isSkipped: false
+            )
+        } else {
+            // Completed
+            hashingInfo = StepProgressInfo(
+                processed: scanViewModel.hashingNewCount,
+                newCount: scanViewModel.hashingNewCount,
+                cachedCount: scanViewModel.hashingCachedCount,
+                isSkipped: false
+            )
+        }
+
+        // Step 3: Analyzing similarity (embeddings)
+        let embeddingInfo: StepProgressInfo
+        if isEmbeddingSkipped {
+            embeddingInfo = .skipped
+        } else if activeStepIndex < 3 {
+            embeddingInfo = .empty
+        } else if activeStepIndex == 3 {
+            // Active embedding step
+            let newCount = scanViewModel.embeddingNewCount
+            let cachedCount = scanViewModel.embeddingCachedCount
+            // Extract embedding-specific completed count from processedPhotos
+            // processedPhotos = (totalPhotos - newEmbeddingCount) + completed
+            let baseCount = progress.totalPhotos - newCount
+            let completed = max(0, progress.processedPhotos - baseCount)
+            let processed = min(completed, max(newCount, 1))
+            embeddingInfo = StepProgressInfo(
+                processed: processed,
+                newCount: newCount > 0 ? newCount : progress.totalPhotos,
+                cachedCount: cachedCount,
+                isSkipped: false
+            )
+        } else {
+            // Completed
+            embeddingInfo = StepProgressInfo(
+                processed: scanViewModel.embeddingNewCount,
+                newCount: scanViewModel.embeddingNewCount,
+                cachedCount: scanViewModel.embeddingCachedCount,
+                isSkipped: false
+            )
+        }
+
+        // Step 4: Grouping duplicates
+        let groupingInfo: StepProgressInfo
+        if activeStepIndex < 4 {
+            groupingInfo = .empty
+        } else if activeStepIndex == 4 {
+            // Active grouping step - show progress based on phase progress
+            let processed = progress.processedPhotos
+            let total = max(progress.totalPhotos, 1)
+            groupingInfo = StepProgressInfo(
+                processed: processed,
+                newCount: total,
+                cachedCount: 0,
+                isSkipped: false
+            )
+        } else {
+            // Completed
+            groupingInfo = StepProgressInfo(
+                processed: progress.totalPhotos,
+                newCount: progress.totalPhotos,
+                cachedCount: 0,
+                isSkipped: false
+            )
+        }
+
+        return [preparingInfo, loadingModelsInfo, hashingInfo, embeddingInfo, groupingInfo]
     }
 
     // MARK: - Actions

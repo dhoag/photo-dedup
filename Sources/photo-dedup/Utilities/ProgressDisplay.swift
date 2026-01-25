@@ -398,6 +398,8 @@ final class ProgressDisplay {
             return "Preparing"
         case .loading:
             return "Loading photos"
+        case .loadingModels:
+            return "Loading models"
         case .hashing:
             return "Loading and hashing"
         case .embedding:

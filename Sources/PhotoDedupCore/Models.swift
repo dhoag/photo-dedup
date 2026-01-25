@@ -359,9 +359,10 @@ public struct ScanProgress: Codable, Equatable {
     public var loadingStartedAt: Date?
 
     public enum Phase: String, Codable {
-        case preparing  // Initial setup (fast)
-        case loading    // Loading photo IDs from library (time-based progress)
-        case hashing    // Loading image data and computing hashes
+        case preparing      // Initial setup (fast)
+        case loading        // Loading photo IDs from library (time-based progress)
+        case loadingModels  // Loading photo metadata (PHAssetResource calls)
+        case hashing        // Loading image data and computing hashes
         case embedding
         case grouping
         case complete
