@@ -84,6 +84,9 @@ struct DuplicateBrowserView: View {
     /// Set of photo IDs that have had full resolution loading triggered
     @State private var fullResolutionRequestedIds: Set<String> = []
 
+    /// Whether the Delete All confirmation dialog is showing
+    @State private var showDeleteAllConfirmation = false
+
     // MARK: - Computed Properties
 
     /// Whether sidebar is visible (bound to journey state)
@@ -155,6 +158,11 @@ struct DuplicateBrowserView: View {
     /// Whether the current group is protected
     private var isCurrentGroupProtected: Bool {
         selectedGroup?.isProtected ?? false
+    }
+
+    /// Number of photos in the current group (for Delete All confirmation)
+    private var currentGroupPhotoCount: Int {
+        viewModel.selectedGroup?.photos.count ?? 0
     }
 
     /// Currently selected group
@@ -632,6 +640,13 @@ struct DuplicateBrowserView: View {
             }
             return .handled
         }
+        .onKeyPress("d") {
+            // D key triggers Delete All - only when not protected
+            if !isCurrentGroupProtected {
+                showDeleteAllConfirmation = true
+            }
+            return .handled
+        }
         .task {
             await viewModel.loadGroups()
             // Select first group from filtered list based on category
@@ -703,6 +718,16 @@ struct DuplicateBrowserView: View {
             Button("Cancel", role: .cancel) { }
         } message: {
             Text("Photo Dedup needs permission to delete photos. Please enable \"Full Access\" in System Settings > Privacy & Security > Photos.")
+        }
+        .alert(
+            "Don't keep any of the \(currentGroupPhotoCount) photos in this duplicate group?",
+            isPresented: $showDeleteAllConfirmation
+        ) {
+            Button("Cancel", role: .cancel) { }
+            Button("Delete All", role: .destructive) {
+                viewModel.deleteAllInGroup()
+                navigateToNextGroup()
+            }
         }
         .toast(
             isPresented: $showCleanBatchToast,

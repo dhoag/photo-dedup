@@ -950,6 +950,42 @@ final class DuplicatesViewModel {
         // Note: Navigation is handled by the view to respect category filtering
     }
 
+    /// Marks all photos in the current group for deletion.
+    ///
+    /// This method:
+    /// - Marks all photos for deletion
+    /// - Clears the selected photos set
+    /// - Marks the group as reviewed
+    /// - Persists changes to database
+    /// Note: Navigation is handled by the view to respect category filtering
+    func deleteAllInGroup() {
+        guard let id = selectedGroupId,
+              let index = groups.firstIndex(where: { $0.id == id }) else { return }
+
+        // Don't allow on protected groups
+        guard groups[index].group.protectionStatus != .protected else { return }
+
+        // Mark all photos for deletion
+        for photoIndex in groups[index].photos.indices {
+            groups[index].photos[photoIndex].markedForDeletion = true
+        }
+
+        // Clear selection (all photos being deleted)
+        groups[index].selectedPhotoIds = Set()
+
+        // Mark as reviewed
+        groups[index].reviewStatus = .reviewed
+        reviewedGroupIds.insert(id)
+
+        // Persist to database
+        do {
+            try database.updateGroupReviewStatus(groupId: id, reviewStatus: ReviewStatus.reviewed.rawValue)
+            try database.updateGroupSelectedPhotos(groupId: id, photoIds: [])
+        } catch {
+            handleError(error)
+        }
+    }
+
     /// Skips the current group without marking duplicates.
     func skipGroup() {
         guard let id = selectedGroupId,
