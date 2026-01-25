@@ -947,8 +947,7 @@ final class DuplicatesViewModel {
             handleError(error)
         }
 
-        // Move to next group
-        moveToNextGroup()
+        // Note: Navigation is handled by the view to respect category filtering
     }
 
     /// Skips the current group without marking duplicates.

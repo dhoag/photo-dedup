@@ -1,6 +1,34 @@
 import SwiftUI
 import Photos
 import AppKit
+import PhotoDedupCore
+
+// MARK: - Photo Detail Types
+
+/// Represents a single photo's details for the comparison table.
+struct PhotoDetailInfo: Identifiable {
+    let id: String
+    let photoNumber: Int           // 1-based index in group
+    let isKeeper: Bool
+    let hash: String?
+    let dimensions: String         // "4032 x 3024"
+    let megapixels: String         // "12.2 MP"
+    let fileSize: String           // "4.5 MB"
+    let format: String             // "RAW", "Live Photo", "HEIC/JPEG"
+    let creationDate: String       // "Jan 15, 2024"
+    let dataQualityIssues: [String] // ["iCloud incomplete", "Thumbnail used"]
+}
+
+/// Tracks which fields differ across photos in a group.
+struct PhotoComparisonResult {
+    let photos: [PhotoDetailInfo]
+    let hashesMatch: Bool          // All hashes identical?
+    let dimensionsDiffer: Bool     // Any dimension differences?
+    let fileSizesDiffer: Bool      // Any file size differences?
+    let formatsDiffer: Bool        // Any format differences?
+    let datesDiffer: Bool          // Any date differences?
+    let hasQualityIssues: Bool     // Any isIncomplete or usedThumbnail?
+}
 
 // MARK: - DuplicateBrowserView
 
@@ -309,7 +337,108 @@ struct DuplicateBrowserView: View {
             sections.append(.bullets(id: "quality", title: "Quality Factors", items: qualityFactors))
         }
 
+        // Photo Details comparison section
+        let comparisonData = buildPhotoComparison(from: group.photos)
+        sections.append(.photoComparison(
+            id: "photoDetails",
+            title: "Photo Details",
+            comparison: comparisonData,
+            matchMode: group.group.mode
+        ))
+
         return sections
+    }
+
+    // MARK: - Photo Comparison Helpers
+
+    /// Truncates a hash for display (e.g., "a1b2c3...x7y8z9").
+    private func formatHash(_ hash: String?) -> String {
+        guard let hash = hash, hash.count >= 12 else {
+            return hash ?? "Not computed"
+        }
+        let prefix = String(hash.prefix(6))
+        let suffix = String(hash.suffix(6))
+        return "\(prefix)...\(suffix)"
+    }
+
+    /// Derives a human-readable format string from photo properties.
+    private func deriveFormat(photo: Photo) -> String {
+        if photo.isRAW && photo.isLivePhoto {
+            return "RAW + Live"
+        } else if photo.isRAW {
+            return "RAW"
+        } else if photo.isLivePhoto {
+            return "Live Photo"
+        } else {
+            return "HEIC/JPEG"
+        }
+    }
+
+    /// Returns an array of quality issue strings for a photo.
+    private func dataQualityIssues(photo: Photo) -> [String] {
+        var issues: [String] = []
+        if photo.isIncomplete {
+            issues.append("iCloud incomplete")
+        }
+        if photo.usedThumbnail {
+            issues.append("Thumbnail used")
+        }
+        return issues
+    }
+
+    /// Builds comparison data for all photos in a group.
+    private func buildPhotoComparison(from photos: [PhotoInfo]) -> PhotoComparisonResult {
+        let detailInfos = photos.enumerated().map { index, photoInfo -> PhotoDetailInfo in
+            let photo = photoInfo.photo
+            let megapixels: String
+            if let pixelCount = photo.pixelCount, pixelCount > 0 {
+                let mp = Double(pixelCount) / 1_000_000.0
+                megapixels = String(format: "%.1f MP", mp)
+            } else {
+                megapixels = "Unknown"
+            }
+
+            return PhotoDetailInfo(
+                id: photo.id,
+                photoNumber: index + 1,
+                isKeeper: photoInfo.isKeeper,
+                hash: photo.hash,
+                dimensions: photoInfo.resolution,
+                megapixels: megapixels,
+                fileSize: photoInfo.formattedFileSize,
+                format: deriveFormat(photo: photo),
+                creationDate: photoInfo.formattedDate,
+                dataQualityIssues: dataQualityIssues(photo: photo)
+            )
+        }
+
+        // Determine which fields differ
+        let hashes = Set(photos.compactMap { $0.photo.hash })
+        let hashesMatch = hashes.count <= 1 && !hashes.isEmpty
+
+        let dimensions = Set(photos.map { $0.resolution })
+        let dimensionsDiffer = dimensions.count > 1
+
+        let fileSizes = Set(photos.map { $0.formattedFileSize })
+        let fileSizesDiffer = fileSizes.count > 1
+
+        let formats = Set(photos.map { deriveFormat(photo: $0.photo) })
+        let formatsDiffer = formats.count > 1
+
+        let dates = Set(photos.map { $0.formattedDate })
+        let datesDiffer = dates.count > 1
+
+        let hasQualityIssues = photos.contains { $0.photo.isIncomplete || $0.photo.usedThumbnail }
+
+        return PhotoComparisonResult(
+            photos: detailInfos,
+            hashesMatch: hashesMatch,
+            dimensionsDiffer: dimensionsDiffer,
+            fileSizesDiffer: fileSizesDiffer,
+            formatsDiffer: formatsDiffer,
+            datesDiffer: datesDiffer,
+            hasQualityIssues: hasQualityIssues
+        )
     }
 
     // MARK: - Body
@@ -499,6 +628,7 @@ struct DuplicateBrowserView: View {
             // R key triggers Keep Recommendation - only when not protected
             if !isCurrentGroupProtected {
                 viewModel.keepRecommendation()
+                navigateToNextGroup()
             }
             return .handled
         }
@@ -1062,6 +1192,7 @@ struct DuplicateBrowserView: View {
                     // Keep Recommendation button - marks non-keepers for deletion and advances
                     Button {
                         viewModel.keepRecommendation()
+                        navigateToNextGroup()
                     } label: {
                         HStack(spacing: PDTokens.Spacing.sm) {
                             Image(systemName: "checkmark.circle")

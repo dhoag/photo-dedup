@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotoDedupCore
 
 // MARK: - InspectorSection
 
@@ -192,6 +193,21 @@ extension InspectorSection {
                     }
                 }
             }
+        }
+    }
+
+    /// Create a section with a photo comparison table.
+    static func photoComparison(
+        id: String,
+        title: String,
+        comparison: PhotoComparisonResult,
+        matchMode: DetectionMode
+    ) -> InspectorSection {
+        InspectorSection(id: id, title: title) {
+            PhotoComparisonTableView(
+                comparison: comparison,
+                matchMode: matchMode
+            )
         }
     }
 }
