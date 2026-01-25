@@ -908,6 +908,49 @@ final class DuplicatesViewModel {
         moveToNextGroup()
     }
 
+    /// Keeps only the recommended photo and marks all others for deletion.
+    ///
+    /// This method:
+    /// - Marks all non-keeper photos for deletion
+    /// - Updates selection to only include the keeper
+    /// - Marks the group as reviewed
+    /// - Persists changes to database
+    /// - Moves to the next group
+    func keepRecommendation() {
+        guard let id = selectedGroupId,
+              let index = groups.firstIndex(where: { $0.id == id }) else { return }
+
+        // Don't allow on protected groups
+        guard groups[index].group.protectionStatus != .protected else { return }
+
+        // Find the keeper photo
+        guard let keeperPhoto = groups[index].photos.first(where: { $0.isKeeper }) else { return }
+
+        // Mark all non-keeper photos for deletion and update selection
+        for photoIndex in groups[index].photos.indices {
+            let isKeeper = groups[index].photos[photoIndex].isKeeper
+            groups[index].photos[photoIndex].markedForDeletion = !isKeeper
+        }
+
+        // Update selection to only include the keeper
+        groups[index].selectedPhotoIds = Set([keeperPhoto.id])
+
+        // Mark as reviewed
+        groups[index].reviewStatus = .reviewed
+        reviewedGroupIds.insert(id)
+
+        // Persist to database
+        do {
+            try database.updateGroupReviewStatus(groupId: id, reviewStatus: ReviewStatus.reviewed.rawValue)
+            try database.updateGroupSelectedPhotos(groupId: id, photoIds: [keeperPhoto.id])
+        } catch {
+            handleError(error)
+        }
+
+        // Move to next group
+        moveToNextGroup()
+    }
+
     /// Skips the current group without marking duplicates.
     func skipGroup() {
         guard let id = selectedGroupId,

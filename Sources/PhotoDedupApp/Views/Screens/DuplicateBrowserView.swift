@@ -495,6 +495,13 @@ struct DuplicateBrowserView: View {
             }
             return .handled
         }
+        .onKeyPress("r") {
+            // R key triggers Keep Recommendation - only when not protected
+            if !isCurrentGroupProtected {
+                viewModel.keepRecommendation()
+            }
+            return .handled
+        }
         .task {
             await viewModel.loadGroups()
             // Select first group from filtered list based on category
@@ -1021,7 +1028,7 @@ struct DuplicateBrowserView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 4))
                         }
                         .padding(.horizontal, isCompact ? PDTokens.Spacing.md : PDTokens.Spacing.lg)
-                        .padding(.vertical, PDTokens.Spacing.sm)
+                        .padding(.vertical, PDTokens.Spacing.xs)
                     }
                     .pdTertiary()
                 } else {
@@ -1048,7 +1055,32 @@ struct DuplicateBrowserView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 4))
                         }
                         .padding(.horizontal, isCompact ? PDTokens.Spacing.md : PDTokens.Spacing.lg)
-                        .padding(.vertical, PDTokens.Spacing.sm)
+                        .padding(.vertical, PDTokens.Spacing.xs)
+                    }
+                    .pdTertiary()
+
+                    // Keep Recommendation button - marks non-keepers for deletion and advances
+                    Button {
+                        viewModel.keepRecommendation()
+                    } label: {
+                        HStack(spacing: PDTokens.Spacing.sm) {
+                            Image(systemName: "checkmark.circle")
+                                .font(.system(size: 14))
+
+                            if !isCompact {
+                                Text("Keep Recommendation")
+                                    .font(PDTokens.Typography.bodyMedium)
+                            }
+
+                            Text("R")
+                                .font(PDTokens.Typography.meta)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(PDTokens.Colors.divider)
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                        }
+                        .padding(.horizontal, isCompact ? PDTokens.Spacing.md : PDTokens.Spacing.lg)
+                        .padding(.vertical, PDTokens.Spacing.xs)
                     }
                     .pdTertiary()
                 }
@@ -1071,7 +1103,7 @@ struct DuplicateBrowserView: View {
                             }
                         }
                         .padding(.horizontal, isCompact ? PDTokens.Spacing.md : PDTokens.Spacing.lg)
-                        .padding(.vertical, PDTokens.Spacing.sm)
+                        .padding(.vertical, PDTokens.Spacing.xs)
                     }
                     .pdSecondary()
                     .disabled(!viewModel.hasPreviousGroup)
@@ -1090,7 +1122,7 @@ struct DuplicateBrowserView: View {
                                 .font(.system(size: 12, weight: .semibold))
                         }
                         .padding(.horizontal, isCompact ? PDTokens.Spacing.md : PDTokens.Spacing.lg)
-                        .padding(.vertical, PDTokens.Spacing.sm)
+                        .padding(.vertical, PDTokens.Spacing.xs)
                     }
                     .pdPrimary()
                     .disabled(!viewModel.hasNextGroup)
