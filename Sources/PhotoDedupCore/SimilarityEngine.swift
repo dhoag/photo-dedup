@@ -378,11 +378,16 @@ public final class SimilarityEngine: @unchecked Sendable {
 
         let startTime = Date()
 
-        // Phase 1: Build LSH index
+        // Phase 1: Build LSH index (report progress to avoid UI stall)
         let indexStartTime = Date()
         let lshIndex = LSHIndex(numTables: 10, numBits: 16)
+        var indexProgress = 0
         for (id, embedding) in embeddings {
             lshIndex.insert(id: id, embedding: embedding)
+            indexProgress += 1
+            if indexProgress % 100 == 0 {
+                progressHandler?(indexProgress, embeddings.count)
+            }
         }
         let indexDuration = Date().timeIntervalSince(indexStartTime)
         logger.info("LSH index built in \(String(format: "%.2f", indexDuration))s for \(embeddings.count) embeddings")
