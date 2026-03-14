@@ -305,6 +305,20 @@ The `build-app.sh` script:
 2. Creates the `.app` bundle structure with Info.plist
 3. Copies the executable into the bundle
 
+### Creating a DMG for Distribution
+
+```bash
+# Build a distributable DMG image
+./build-dmg.sh
+```
+
+The `build-dmg.sh` script:
+1. Runs `build-app.sh` to build the `.app` bundle
+2. Creates a staging directory with the app and an Applications symlink
+3. Packages everything into a compressed DMG (`PhotoDedup.dmg`) via `hdiutil`
+
+To install from the DMG, open it and drag Photo Dedup into the Applications folder.
+
 ## Cleanup Environment
 defaults delete com.davehoag.photo-dedup.app "journeyState.metrics"
 defaults delete com.davehoag.photo-dedup.app 
