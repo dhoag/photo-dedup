@@ -169,14 +169,14 @@ final class DuplicateFinderTests: XCTestCase {
         let photoLibrary = PhotoLibraryManager()
         let hashEngine = HashEngine()
         let similarityEngine = SimilarityEngine()
-        let qualityScorer = QualityScorer()
+        let keeperRecommender = KeeperRecommender()
 
         // When
         let finder = DuplicateFinder(
             photoLibrary: photoLibrary,
             hashEngine: hashEngine,
             similarityEngine: similarityEngine,
-            qualityScorer: qualityScorer,
+            keeperRecommender: keeperRecommender,
             database: database
         )
 

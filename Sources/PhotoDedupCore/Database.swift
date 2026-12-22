@@ -244,6 +244,13 @@ public final class DatabaseManager: @unchecked Sendable {
             }
         }
 
+        // Record why the algorithm chose each keeper
+        migrator.registerMigration("v9_addKeeperReason") { db in
+            try db.alter(table: "group_members") { t in
+                t.add(column: "keeperReason", .text)
+            }
+        }
+
         return migrator
     }
 }
@@ -345,6 +352,18 @@ extension DatabaseManager {
                 throw DatabaseError.photoNotFound(id)
             }
             photo.hash = hash
+            try photo.update(db)
+        }
+    }
+
+    /// Updates the creation date for a photo.
+    public func updatePhotoDate(id: String, date: Date) throws {
+        let db = try writer()
+        try db.write { db in
+            guard var photo = try Photo.fetchOne(db, key: id) else {
+                throw DatabaseError.photoNotFound(id)
+            }
+            photo.createdAt = date
             try photo.update(db)
         }
     }
@@ -623,6 +642,7 @@ extension DatabaseManager {
                 let shouldBeKeeper = member.photoId == keeperId
                 if member.isKeeper != shouldBeKeeper {
                     member.isKeeper = shouldBeKeeper
+                    member.keeperReason = nil
                     try member.update(db)
                 }
             }

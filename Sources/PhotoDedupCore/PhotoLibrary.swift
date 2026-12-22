@@ -102,6 +102,9 @@ public enum PhotoLibraryError: Error, LocalizedError {
     /// Could not generate a thumbnail for the asset.
     case thumbnailGenerationFailed(String)
 
+    /// The photo's date could not be changed.
+    case dateChangeFailed(String)
+
     /// Photo deletion failed.
     case deletionFailed(String)
 
@@ -134,6 +137,8 @@ public enum PhotoLibraryError: Error, LocalizedError {
             return "Photo not found in library: \(identifier)"
         case .thumbnailGenerationFailed(let identifier):
             return "Failed to generate thumbnail for photo: \(identifier)"
+        case .dateChangeFailed(let message):
+            return "Could not change the date: \(message)"
         case .deletionFailed(let message):
             return "Photo deletion failed: \(message)"
         case .deletionCancelled:
@@ -164,6 +169,8 @@ public enum PhotoLibraryError: Error, LocalizedError {
             return "The photo may have been deleted. Try running a new scan."
         case .thumbnailGenerationFailed:
             return "The photo may be corrupted. Try opening it in the Photos app."
+        case .dateChangeFailed:
+            return "Change the date in the Photos app instead."
         case .deletionFailed:
             return "Make sure you have permission to delete photos. Try again later."
         case .deletionCancelled:
@@ -955,6 +962,27 @@ public final class PhotoLibraryManager: @unchecked Sendable {
     /// - Throws: `PhotoLibraryError.deletionFailed` if deletion fails.
     public func deletePhoto(_ asset: PHAsset) async throws {
         try await deletePhotos([asset])
+    }
+
+    // MARK: - Date Change
+
+    /// Sets the date that Photos shows. The original files are not changed.
+    ///
+    /// Either all photos change or none do.
+    /// Photos does not ask for confirmation, so the caller must.
+    public func setCreationDate(_ date: Date, for assets: [PHAsset]) async throws {
+        guard assets.allSatisfy({ $0.canPerform(.properties) }) else {
+            throw PhotoLibraryError.dateChangeFailed("Photos does not allow changes to one or more of these photos.")
+        }
+        do {
+            try await photoLibrary.performChanges {
+                for asset in assets {
+                    PHAssetChangeRequest(for: asset).creationDate = date
+                }
+            }
+        } catch {
+            throw PhotoLibraryError.dateChangeFailed(error.localizedDescription)
+        }
     }
 
     // MARK: - Asset Lookup

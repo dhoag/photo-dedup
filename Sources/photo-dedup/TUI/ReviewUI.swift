@@ -137,6 +137,9 @@ final class ReviewUI {
                 photo: photoDict[member.photoId]
             )
             print(displayLine)
+            if let reason = member.keeperReason {
+                print("       \(reason)")
+            }
         }
 
         print()
@@ -153,8 +156,7 @@ final class ReviewUI {
     private func sortMembersForDisplay(_ members: [GroupMember]) -> [GroupMember] {
         members.sorted { lhs, rhs in
             // Keeper always first
-            if lhs.isKeeper { return true }
-            if rhs.isKeeper { return false }
+            if lhs.isKeeper != rhs.isKeeper { return lhs.isKeeper }
 
             // Then by quality score (higher first)
             let lhsScore = photoDict[lhs.photoId]?.qualityScore ?? 0

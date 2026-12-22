@@ -24,13 +24,16 @@ enum ReviewStatus: String, Codable, CaseIterable {
 /// Extended photo information for display in the UI.
 struct PhotoInfo: Identifiable, Equatable {
     /// The photo model from the database.
-    let photo: Photo
+    var photo: Photo
 
     /// The PHAsset for thumbnail loading.
     var asset: PHAsset?
 
     /// Whether this photo is the keeper.
     var isKeeper: Bool
+
+    /// Why the algorithm chose this photo.
+    var keeperReason: String? = nil
 
     /// Whether this photo is marked for deletion.
     var markedForDeletion: Bool
@@ -103,6 +106,11 @@ struct GroupInfo: Identifiable, Equatable {
     /// The keeper photo.
     var keeper: PhotoInfo? {
         photos.first { $0.isKeeper }
+    }
+
+    /// All photos recommended to keep.
+    var keepers: [PhotoInfo] {
+        photos.filter { $0.isKeeper }
     }
 
     /// Photos marked for deletion.
@@ -221,6 +229,9 @@ final class DuplicatesViewModel {
     /// Cache for loaded thumbnails.
     @ObservationIgnored
     private var thumbnailCache: [String: NSImage] = [:]
+
+    /// Date estimates by photo ID. Kept so that using a date does not change the list.
+    private var dateEstimates: [String: [DateEstimate]] = [:]
 
     /// Thumbnail loading tasks.
     @ObservationIgnored
@@ -440,6 +451,7 @@ final class DuplicatesViewModel {
             assetLoadingTask?.cancel()
             assetLoadingTask = nil
             assetCache.removeAll()
+            dateEstimates.removeAll()
             clearThumbnailCache()
             resetDebugStats()
 
@@ -468,6 +480,7 @@ final class DuplicatesViewModel {
                         photo: photo,
                         asset: nil,
                         isKeeper: member.isKeeper,
+                        keeperReason: member.keeperReason,
                         markedForDeletion: !member.isKeeper
                     )
                     photoInfos.append(photoInfo)
@@ -584,6 +597,63 @@ final class DuplicatesViewModel {
         loadingTasks.values.forEach { $0.cancel() }
         loadingTasks.removeAll()
         inFlightThumbnailIds.removeAll()
+    }
+
+    // MARK: - Date Estimation
+
+    /// Lists likely dates: first a believable date from the group, then from similar photos. Changes nothing.
+    func estimateDates(for photoId: String) async throws -> [DateEstimate] {
+        if let cached = dateEstimates[photoId] { return cached }
+        guard let group = selectedGroup?.photos.map(\.photo) else { return [] }
+        let (database, photoLibrary) = (database, photoLibrary)
+
+        let estimates = try await Task.detached(priority: .userInitiated) {
+            let currentIds = try await photoLibrary.fetchAllPhotoIds()
+            let library = try database.fetchAllPhotos().filter { currentIds.contains($0.id) }
+
+            var embedding = library.first { $0.id == photoId }?.embedding
+            if embedding == nil {
+                // Scans do not compute embeddings for exact duplicates.
+                let asset = try photoLibrary.fetchAsset(identifier: photoId)
+                embedding = try await SimilarityEngine.shared
+                    .generateEmbeddings(for: [asset], using: photoLibrary) { _, _ in }[photoId]
+            }
+            guard let embedding else { throw SimilarityEngineError.featurePrintCreationFailed }
+            let estimator = DateEstimator()
+            // Only the dates matter here, so skip the content analysis that similar shots would need.
+            let candidates = await KeeperRecommender(photoLibrary: photoLibrary)
+                .candidates(for: group, areExactCopies: true)
+            let similar = estimator.estimate(embedding: embedding, group: group, library: library)
+            return Array(([estimator.groupEstimate(candidates)].compactMap { $0 } + similar).prefix(DateEstimator.maxEstimates))
+        }.value
+        dateEstimates[photoId] = estimates
+        return estimates
+    }
+
+    /// Changes the date of photos in the Photos library. The user must have confirmed it.
+    func setDate(_ date: Date, for photoIds: [String]) async throws {
+        let assets = try photoIds.map(photoLibrary.fetchAsset)
+        try await photoLibrary.setCreationDate(date, for: assets)
+
+        for groupIndex in groups.indices {
+            for photoIndex in groups[groupIndex].photos.indices
+            where photoIds.contains(groups[groupIndex].photos[photoIndex].id) {
+                groups[groupIndex].photos[photoIndex].photo.createdAt = date
+            }
+        }
+        do {
+            for photoId in photoIds {
+                try database.updatePhotoDate(id: photoId, date: date)
+            }
+        } catch {
+            handleError(error)
+        }
+    }
+
+    /// Loads the thumbnail of a photo that supports an estimate.
+    func loadEstimateThumbnail(for photoId: String) async -> NSImage? {
+        guard let asset = try? photoLibrary.fetchAsset(identifier: photoId) else { return nil }
+        return try? await photoLibrary.fetchThumbnail(for: asset, size: CGSize(width: 200, height: 200))
     }
 
     // MARK: - Full Resolution Loading
@@ -908,11 +978,11 @@ final class DuplicatesViewModel {
         moveToNextGroup()
     }
 
-    /// Keeps only the recommended photo and marks all others for deletion.
+    /// Keeps only the recommended photos and marks all others for deletion.
     ///
     /// This method:
     /// - Marks all non-keeper photos for deletion
-    /// - Updates selection to only include the keeper
+    /// - Updates selection to only include the keepers
     /// - Marks the group as reviewed
     /// - Persists changes to database
     /// - Moves to the next group
@@ -923,8 +993,8 @@ final class DuplicatesViewModel {
         // Don't allow on protected groups
         guard groups[index].group.protectionStatus != .protected else { return }
 
-        // Find the keeper photo
-        guard let keeperPhoto = groups[index].photos.first(where: { $0.isKeeper }) else { return }
+        let keeperIds = groups[index].keepers.map(\.id)
+        guard !keeperIds.isEmpty else { return }
 
         // Mark all non-keeper photos for deletion and update selection
         for photoIndex in groups[index].photos.indices {
@@ -932,8 +1002,8 @@ final class DuplicatesViewModel {
             groups[index].photos[photoIndex].markedForDeletion = !isKeeper
         }
 
-        // Update selection to only include the keeper
-        groups[index].selectedPhotoIds = Set([keeperPhoto.id])
+        // Update selection to only include the keepers
+        groups[index].selectedPhotoIds = Set(keeperIds)
 
         // Mark as reviewed
         groups[index].reviewStatus = .reviewed
@@ -942,7 +1012,7 @@ final class DuplicatesViewModel {
         // Persist to database
         do {
             try database.updateGroupReviewStatus(groupId: id, reviewStatus: ReviewStatus.reviewed.rawValue)
-            try database.updateGroupSelectedPhotos(groupId: id, photoIds: [keeperPhoto.id])
+            try database.updateGroupSelectedPhotos(groupId: id, photoIds: keeperIds)
         } catch {
             handleError(error)
         }
@@ -1051,6 +1121,7 @@ final class DuplicatesViewModel {
         for photoIndex in groups[groupIndex].photos.indices {
             let isNewKeeper = groups[groupIndex].photos[photoIndex].id == photoId
             groups[groupIndex].photos[photoIndex].isKeeper = isNewKeeper
+            groups[groupIndex].photos[photoIndex].keeperReason = nil
             groups[groupIndex].photos[photoIndex].markedForDeletion = !isNewKeeper
         }
 

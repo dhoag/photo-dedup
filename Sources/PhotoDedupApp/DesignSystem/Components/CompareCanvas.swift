@@ -91,6 +91,9 @@ struct CompareCanvas: View {
     /// When true, all photos are shown at full brightness and selection changes are ignored.
     var isProtectedGroup: Bool = false
 
+    /// Builds the button shown in the metadata panel of a recommended photo.
+    var estimateDateButton: ((String) -> EstimateDateButton)?
+
     // MARK: - State
 
     @State private var hoveredPhotoId: String?
@@ -111,12 +114,14 @@ struct CompareCanvas: View {
         photos: [ComparePhotoItem],
         onDoubleTap: ((String) -> Void)? = nil,
         onToggleSelection: ((String) -> Void)? = nil,
-        isProtectedGroup: Bool = false
+        isProtectedGroup: Bool = false,
+        estimateDateButton: ((String) -> EstimateDateButton)? = nil
     ) {
         self.photos = photos
         self.onDoubleTap = onDoubleTap
         self.onToggleSelection = onToggleSelection
         self.isProtectedGroup = isProtectedGroup
+        self.estimateDateButton = estimateDateButton
     }
 
     /// Legacy initializer for backward compatibility (2 photos only).
@@ -254,7 +259,7 @@ struct CompareCanvas: View {
 
             // Metadata section
             if let metadata = photo.metadata {
-                metadataView(metadata: metadata)
+                metadataView(metadata: metadata, photo: photo)
             }
         }
         .frame(maxWidth: .infinity)
@@ -342,11 +347,18 @@ struct CompareCanvas: View {
     // MARK: - Metadata View
 
     @ViewBuilder
-    private func metadataView(metadata: PhotoMetadata) -> some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs / 2) {
-            metadataRow(icon: "aspectratio", value: metadata.resolution)
-            metadataRow(icon: "doc", value: metadata.formattedFileSize)
-            metadataRow(icon: "calendar", value: metadata.formattedDate)
+    private func metadataView(metadata: PhotoMetadata, photo: ComparePhotoItem) -> some View {
+        HStack(alignment: .bottom) {
+            VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs / 2) {
+                metadataRow(icon: "aspectratio", value: metadata.resolution)
+                metadataRow(icon: "doc", value: metadata.formattedFileSize)
+                metadataRow(icon: "calendar", value: metadata.formattedDate)
+            }
+            if photo.isRecommended, let estimateDateButton {
+                Spacer()
+                estimateDateButton(photo.id)
+                    .id(photo.id) // Panels are reused, so close the popup when the photo changes
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(DesignTokens.Spacing.sm)

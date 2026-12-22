@@ -26,6 +26,9 @@ struct ScrollableCompareCanvas: View {
     /// When true, all photos are shown at full brightness and selection changes are ignored.
     var isProtectedGroup: Bool = false
 
+    /// Builds the button shown in the metadata panel of a recommended photo.
+    var estimateDateButton: ((String) -> EstimateDateButton)?
+
     /// Whether scroll wheel handling is enabled (set to false when overlay is showing)
     var isScrollEnabled: Bool = true
 
@@ -181,7 +184,7 @@ struct ScrollableCompareCanvas: View {
 
             // Metadata
             if let metadata = photo.metadata {
-                metadataView(metadata: metadata)
+                metadataView(metadata: metadata, photo: photo)
             }
         }
         .contentShape(Rectangle())
@@ -299,11 +302,18 @@ struct ScrollableCompareCanvas: View {
     // MARK: - Metadata View
 
     @ViewBuilder
-    private func metadataView(metadata: PhotoMetadata) -> some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs / 2) {
-            metadataRow(icon: "aspectratio", value: metadata.resolution)
-            metadataRow(icon: "doc", value: metadata.formattedFileSize)
-            metadataRow(icon: "calendar", value: metadata.formattedDate)
+    private func metadataView(metadata: PhotoMetadata, photo: ComparePhotoItem) -> some View {
+        HStack(alignment: .bottom) {
+            VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs / 2) {
+                metadataRow(icon: "aspectratio", value: metadata.resolution)
+                metadataRow(icon: "doc", value: metadata.formattedFileSize)
+                metadataRow(icon: "calendar", value: metadata.formattedDate)
+            }
+            if photo.isRecommended, let estimateDateButton {
+                Spacer()
+                estimateDateButton(photo.id)
+                    .id(photo.id) // Panels are reused, so close the popup when the photo changes
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(DesignTokens.Spacing.sm)

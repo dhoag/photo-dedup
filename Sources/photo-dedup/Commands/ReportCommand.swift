@@ -91,8 +91,8 @@ struct ReportCommand: AsyncParsableCommand {
         for group in groups {
             var groupPhotos: [ReportPhoto] = []
 
-            // Get keeper first
-            if let keeper = group.keeper, let photo = photos[keeper.photoId] {
+            // Keepers first
+            for photo in group.members.filter(\.isKeeper).compactMap({ photos[$0.photoId] }) {
                 groupPhotos.append(ReportPhoto(
                     photoId: photo.id,
                     isKeeper: true,

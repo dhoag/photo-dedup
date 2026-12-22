@@ -267,10 +267,14 @@ public struct GroupMember: Codable, Equatable, Hashable {
     /// Whether this photo is the keeper (highest quality)
     public var isKeeper: Bool
 
-    public init(groupId: Int64, photoId: String, isKeeper: Bool = false) {
+    /// Why the algorithm chose to keep this photo. Nil for other photos and manual choices.
+    public var keeperReason: String?
+
+    public init(groupId: Int64, photoId: String, isKeeper: Bool = false, keeperReason: String? = nil) {
         self.groupId = groupId
         self.photoId = photoId
         self.isKeeper = isKeeper
+        self.keeperReason = keeperReason
     }
 }
 
@@ -280,7 +284,7 @@ extension GroupMember: FetchableRecord, PersistableRecord {
     public static var databaseTableName: String { "group_members" }
 
     public enum Columns: String, ColumnExpression {
-        case groupId, photoId, isKeeper
+        case groupId, photoId, isKeeper, keeperReason
     }
 }
 

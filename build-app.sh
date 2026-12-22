@@ -20,6 +20,12 @@ mkdir -p "$APP_BUNDLE/Contents/Resources"
 # Copy executable
 cp "$BUILD_DIR/$APP_NAME" "$APP_BUNDLE/Contents/MacOS/"
 
+# Copy icon
+if [ -f "AppIcon.icns" ]; then
+    cp "AppIcon.icns" "$APP_BUNDLE/Contents/Resources/"
+    echo "Icon copied to app bundle"
+fi
+
 # Create Info.plist
 cat > "$APP_BUNDLE/Contents/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -28,6 +34,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << 'EOF'
 <dict>
     <key>CFBundleExecutable</key>
     <string>PhotoDedupApp</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.davehoag.photo-dedup.app</string>
     <key>CFBundleName</key>

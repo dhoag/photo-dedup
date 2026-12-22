@@ -199,7 +199,9 @@ photo-dedup/
 │   │   ├── PhotoLibrary.swift   # PhotoKit access layer
 │   │   ├── HashEngine.swift     # SHA-256 hashing
 │   │   ├── SimilarityEngine.swift # Vision embeddings
-│   │   ├── QualityScorer.swift  # Photo quality ranking
+│   │   ├── KeeperSelector.swift # Rules that choose keepers
+│   │   ├── KeeperRecommender.swift # Photo facts for the rules
+│   │   ├── QualityScorer.swift  # Old score, no longer used by scans
 │   │   ├── DuplicateFinder.swift # Orchestrates detection
 │   │   ├── Database.swift       # SQLite persistence
 │   │   ├── Models.swift         # Shared data types
@@ -248,18 +250,33 @@ photo-dedup/
 | `exact` | Identical files only (SHA-256 hash match) | Fast |
 | `full` | Exact + visually similar (not yet implemented) | Slower |
 
-### Quality Scoring
+### Keeper Recommendation
 
-When duplicates are found, the tool scores each photo to determine which one to keep:
+Ordered rules choose the keeper. Copies of one image (embedding similarity of at least 0.95, or
+a pixel match of at least 0.995) go through these rules until one photo is left:
 
-```
-qualityScore = (pixelCount * 0.5) +
-               (bitDepth * 0.2) +
-               (hasRAW * 0.2) +
-               (fileSize * 0.1)
-```
+1. Higher resolution (photos within 10% count as equal)
+2. Best date: a corrected date (it differs from the date in the file), then the oldest
+   plausible date. Missing and placeholder dates (1970s without a file date, camera clock
+   resets) come last.
+3. Favorite, edited, RAW, Live Photo
+4. Face quality and aesthetics (Vision; aesthetics needs macOS 15)
+5. HEIC, then a file more than 10% larger
 
-The highest-scoring photo in each group is marked as the "keeper."
+If the best image does not have the best date, both photos are kept.
+
+Different shots are ranked by content. More than one is kept when they are favorites, from
+different days, or clearly different, of similar quality and more than 60 seconds apart.
+
+Run `photo-dedup recommend` to see the picks and reasons. It deletes nothing.
+
+### Estimate Date
+
+If a recommended photo has a wrong date, select **Estimate Date** in the panel under
+it on the review screen. It lists up to three likely periods, each with the most similar photo as evidence.
+If the group's own dates disagree, its most believable date is the first choice.
+**Use This Date** sets the date in Photos to the date of that similar photo, after you confirm.
+It applies to all photos in the group unless you choose only the recommended one. `photo-dedup estimate-date --validate 500` measures its accuracy.
 
 ### Safety Features
 

@@ -301,48 +301,17 @@ struct DuplicateBrowserView: View {
             ]
         ))
 
-        // Algorithm recommendation (which photo is the keeper)
-        if let keeper = group.keeper {
-            var recommendationPairs: [(key: String, value: String)] = []
-            recommendationPairs.append(("Resolution", keeper.resolution))
-            recommendationPairs.append(("File Size", keeper.formattedFileSize))
-            recommendationPairs.append(("Date", keeper.formattedDate))
-            sections.append(.keyValues(id: "recommendation", title: "Algorithm's Pick", pairs: recommendationPairs))
-        }
-
-        // Quality factors
-        var qualityFactors: [String] = []
-        if let left = leftPhoto, let right = rightPhoto {
-            // Compare resolution
-            let leftPixels = left.photo.pixelCount ?? 0
-            let rightPixels = right.photo.pixelCount ?? 0
-            if leftPixels > rightPixels {
-                qualityFactors.append("Higher resolution (\(left.resolution) vs \(right.resolution))")
-            } else if rightPixels > leftPixels {
-                qualityFactors.append("Higher resolution (\(right.resolution) vs \(left.resolution))")
+        // Algorithm recommendation, with the rule that decided
+        for keeper in group.keepers {
+            let number = (group.photos.firstIndex { $0.id == keeper.id } ?? 0) + 1
+            var pairs: [(key: String, value: String)] = []
+            if let reason = keeper.keeperReason {
+                pairs.append(("Why", reason))
             }
-
-            // Compare file size
-            let leftSize = left.photo.fileSize ?? 0
-            let rightSize = right.photo.fileSize ?? 0
-            if leftSize > rightSize * 2 {
-                qualityFactors.append("Larger file size indicates more detail")
-            } else if rightSize > leftSize * 2 {
-                qualityFactors.append("Larger file size indicates more detail")
-            }
-
-            // Compare dates
-            if let leftDate = left.photo.createdAt, let rightDate = right.photo.createdAt {
-                if leftDate < rightDate {
-                    qualityFactors.append("Original photo (older creation date)")
-                } else if rightDate < leftDate {
-                    qualityFactors.append("Original photo (older creation date)")
-                }
-            }
-        }
-
-        if !qualityFactors.isEmpty {
-            sections.append(.bullets(id: "quality", title: "Quality Factors", items: qualityFactors))
+            pairs.append(("Resolution", keeper.resolution))
+            pairs.append(("File Size", keeper.formattedFileSize))
+            pairs.append(("Date", keeper.formattedDate))
+            sections.append(.keyValues(id: "recommendation-\(keeper.id)", title: "Keep Photo \(number)", pairs: pairs))
         }
 
         // Photo Details comparison section
@@ -1069,6 +1038,7 @@ struct DuplicateBrowserView: View {
                     viewModel.togglePhotoSelection(photoId)
                 },
                 isProtectedGroup: isCurrentGroupProtected,
+                estimateDateButton: estimateDateButton,
                 isScrollEnabled: overlayPhotoId == nil
             )
         } else {
@@ -1081,9 +1051,14 @@ struct DuplicateBrowserView: View {
                 onToggleSelection: { photoId in
                     viewModel.togglePhotoSelection(photoId)
                 },
-                isProtectedGroup: isCurrentGroupProtected
+                isProtectedGroup: isCurrentGroupProtected,
+                estimateDateButton: estimateDateButton
             )
         }
+    }
+
+    private func estimateDateButton(for photoId: String) -> EstimateDateButton {
+        EstimateDateButton(photoId: photoId, groupPhotos: selectedGroup?.photos ?? [], viewModel: viewModel)
     }
 
     // MARK: - Zoom Overlay

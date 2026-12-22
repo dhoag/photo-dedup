@@ -225,7 +225,8 @@ struct CleanCommand: AsyncParsableCommand {
 
             let filename = deriveFilename(from: group.keeper?.photoId ?? group.members.first?.photoId ?? "Unknown")
             print("Group \(index + 1): \(filename)")
-            print("  \u{2605} Keeping: 1 photo")
+            let keepCount = group.members.count - deleteCount
+            print("  \u{2605} Keeping: \(keepCount) photo\(keepCount == 1 ? "" : "s")")
             print("  \u{2717} Deleting: \(deleteCount) photo\(deleteCount == 1 ? "" : "s") (\(Formatting.formatBytes(groupSavings)))")
             print()
         }

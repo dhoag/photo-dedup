@@ -100,7 +100,7 @@ public struct ScanCheckpoint: Codable, Equatable {
 /// for duplicates:
 /// - PhotoLibraryManager: Fetches photos from the library
 /// - HashEngine: Computes SHA-256 hashes for exact duplicate detection
-/// - QualityScorer: Scores photos to determine which duplicate to keep
+/// - KeeperRecommender: Chooses which photos of a group to keep
 /// - DatabaseManager: Persists scan results
 ///
 /// ## Workflow
@@ -137,8 +137,8 @@ public final class DuplicateFinder: @unchecked Sendable {
     /// The similarity engine for computing visual similarity.
     private let similarityEngine: SimilarityEngine
 
-    /// The quality scorer for determining which photo to keep.
-    private let qualityScorer: QualityScorer
+    /// Chooses which photos of a group to keep.
+    private let keeperRecommender: KeeperRecommender
 
     /// The database manager for persisting results.
     private let database: DatabaseManager
@@ -171,19 +171,20 @@ public final class DuplicateFinder: @unchecked Sendable {
     ///   - photoLibrary: The photo library manager (defaults to shared instance).
     ///   - hashEngine: The hash engine (defaults to shared instance).
     ///   - similarityEngine: The similarity engine (defaults to shared instance).
-    ///   - qualityScorer: The quality scorer (defaults to new instance).
+    ///   - keeperRecommender: Chooses keepers (defaults to one built from the other dependencies).
     ///   - database: The database manager (defaults to shared instance).
     public init(
         photoLibrary: PhotoLibraryManager = .shared,
         hashEngine: HashEngine = .shared,
         similarityEngine: SimilarityEngine = .shared,
-        qualityScorer: QualityScorer = QualityScorer(),
+        keeperRecommender: KeeperRecommender? = nil,
         database: DatabaseManager = .shared
     ) {
         self.photoLibrary = photoLibrary
         self.hashEngine = hashEngine
         self.similarityEngine = similarityEngine
-        self.qualityScorer = qualityScorer
+        self.keeperRecommender = keeperRecommender
+            ?? KeeperRecommender(photoLibrary: photoLibrary, similarityEngine: similarityEngine)
         self.database = database
     }
 
@@ -693,7 +694,7 @@ public final class DuplicateFinder: @unchecked Sendable {
             photosDict: photosDict,
             mode: .exact,
             startingGroupId: maxGroupId + 1,
-            similarity: nil
+            similarities: nil
         )
 
         // Process visual similarity groups (full mode only)
@@ -706,18 +707,22 @@ public final class DuplicateFinder: @unchecked Sendable {
 
             // Continue from where exact groups left off (after max DB ID + exact groups count)
             let startingId = maxGroupId + Int64(allGroups.count) + 1
-            for (index, group) in filteredVisualGroups.enumerated() {
-                let groupKey = "visual_\(index)"
-                let similarity = visualSimilarities[groupKey]
-
-                let processedGroups = try await processDuplicateGroups(
-                    duplicateGroups: [group],
-                    photosDict: photosDict,
-                    mode: .full,
-                    startingGroupId: startingId + Int64(index),
-                    similarity: similarity != nil ? Double(similarity!) : Double(similarityThreshold)
-                )
-                allGroups.append(contentsOf: processedGroups)
+            let similarities = filteredVisualGroups.indices.map { index in
+                Double(visualSimilarities["visual_\(index)"] ?? similarityThreshold)
+            }
+            allGroups += try await processDuplicateGroups(
+                duplicateGroups: filteredVisualGroups,
+                photosDict: photosDict,
+                mode: .full,
+                startingGroupId: startingId,
+                similarities: similarities
+            ) { completed, total in
+                progressHandler(ScanProgress(
+                    totalPhotos: total,
+                    processedPhotos: completed,
+                    phase: .grouping,
+                    startedAt: startTime
+                ))
             }
         }
 
@@ -744,7 +749,7 @@ public final class DuplicateFinder: @unchecked Sendable {
         try database.savePhotos(photosToSave)
 
         // Step 9: Calculate summary statistics
-        let duplicatePhotoCount = allGroups.reduce(0) { $0 + ($1.members.count - 1) }
+        let duplicatePhotoCount = allGroups.reduce(0) { $0 + $1.duplicatesToDelete.count }
         let estimatedSavings = calculateEstimatedSavings(groups: allGroups, photosDict: photosDict)
 
         // Mark complete
@@ -1278,58 +1283,53 @@ public final class DuplicateFinder: @unchecked Sendable {
         }
     }
 
-    /// Processes duplicate groups: scores photos and selects keepers.
+    /// Processes duplicate groups: selects keepers and builds the group records.
     ///
     /// - Parameters:
     ///   - duplicateGroups: Array of arrays of photo IDs, each inner array is a group.
     ///   - photosDict: Dictionary mapping photo IDs to Photo objects.
     ///   - mode: The detection mode (exact or full).
     ///   - startingGroupId: The starting group ID for assignment.
-    ///   - similarity: The similarity score for the group (nil for exact matches).
+    ///   - similarities: The similarity score of each group (nil for exact matches).
+    ///   - progressHandler: Called with (completed, total) groups.
     /// - Returns: Array of processed DuplicateGroup objects.
     private func processDuplicateGroups(
         duplicateGroups: [[String]],
         photosDict: [String: Photo],
         mode: DetectionMode,
         startingGroupId: Int64,
-        similarity: Double?
+        similarities: [Double]?,
+        progressHandler: ((Int, Int) -> Void)? = nil
     ) async throws -> [DuplicateGroup] {
         var groups: [DuplicateGroup] = []
         groups.reserveCapacity(duplicateGroups.count)
 
+        let photosByGroup = duplicateGroups.map { ids in ids.compactMap { photosDict[$0] } }
+        let recommendations = await keeperRecommender.recommend(
+            groups: photosByGroup,
+            areExactCopies: mode == .exact,
+            isCancelled: { [weak self] in self?.isCancelled ?? true },
+            progressHandler: progressHandler
+        )
+        if isCancelled {
+            throw DuplicateFinderError.cancelled
+        }
+
         for (index, photoIds) in duplicateGroups.enumerated() {
             let groupId = startingGroupId + Int64(index)
+            let recommendation = recommendations[index]
 
-            // Get photos for this group
-            var groupPhotos = photoIds.compactMap { photosDict[$0] }
-
-            // Score each photo
-            let scores = await qualityScorer.scorePhotos(groupPhotos, using: photoLibrary)
-
-            // Update photos with scores
-            for i in groupPhotos.indices {
-                groupPhotos[i].qualityScore = scores[groupPhotos[i].id]
-            }
-
-            // Select keeper (highest quality)
-            let keeper = qualityScorer.selectKeeper(from: groupPhotos)
-            let keeperId = keeper?.id
-
-            // Create group members
             let members = photoIds.map { photoId in
-                GroupMember(
-                    groupId: groupId,
-                    photoId: photoId,
-                    isKeeper: photoId == keeperId
-                )
+                let reason = recommendation.reason(for: photoId)
+                return GroupMember(groupId: groupId, photoId: photoId, isKeeper: reason != nil, keeperReason: reason)
             }
 
             // Create the duplicate group
             let group = DuplicateGroup(
                 groupId: groupId,
                 mode: mode,
-                similarity: similarity,
-                keeperId: keeperId,
+                similarity: similarities?[index],
+                keeperId: recommendation.keepers.first?.id,
                 createdAt: Date(),
                 members: members
             )

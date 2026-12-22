@@ -338,6 +338,37 @@ final class DatabaseTests: XCTestCase {
         XCTAssertEqual(groups.count, 0)
     }
 
+    func testUpdatePhotoDateChangesOnlyTheDate() throws {
+        try databaseManager.open()
+        try databaseManager.savePhoto(Photo(id: "p", hash: "h", createdAt: Date(timeIntervalSince1970: 2_000_000)))
+        let corrected = Date(timeIntervalSince1970: 1_000_000)
+
+        try databaseManager.updatePhotoDate(id: "p", date: corrected)
+
+        let saved = try databaseManager.fetchPhoto(id: "p")
+        XCTAssertEqual(saved?.createdAt, corrected)
+        XCTAssertEqual(saved?.hash, "h")
+        XCTAssertThrowsError(try databaseManager.updatePhotoDate(id: "missing", date: corrected))
+    }
+
+    func testMultipleKeepersAndReasonsPersistUntilManualChoice() throws {
+        try databaseManager.open()
+        try databaseManager.saveDuplicateGroup(DuplicateGroup(groupId: 77, mode: .full, keeperId: "a", members: [
+            GroupMember(groupId: 77, photoId: "a", isKeeper: true, keeperReason: "Best shot"),
+            GroupMember(groupId: 77, photoId: "b", isKeeper: true, keeperReason: "Favorite"),
+            GroupMember(groupId: 77, photoId: "c")
+        ]))
+
+        let saved = try databaseManager.fetchDuplicateGroup(id: 77)
+        XCTAssertEqual(saved?.duplicatesToDelete.map(\.photoId), ["c"])
+        XCTAssertEqual(saved?.members.first { $0.photoId == "b" }?.keeperReason, "Favorite")
+
+        try databaseManager.updateGroupKeeper(groupId: 77, keeperId: "a")
+        let swapped = try databaseManager.fetchDuplicateGroup(id: 77)
+        XCTAssertEqual(swapped?.members.filter(\.isKeeper).map(\.photoId), ["a"])
+        XCTAssertNil(swapped?.members.first { $0.photoId == "b" }?.keeperReason)
+    }
+
     func testUpdateGroupKeeper() throws {
         let group = DuplicateGroup(
             groupId: 1,

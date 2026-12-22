@@ -99,9 +99,9 @@ struct ResultsSummaryView: View {
         let protectedEasyCount = groups.filter { $0.group.mode == .exact && $0.isProtected }.count
         let protectedSimilarCount = groups.filter { $0.group.mode == .full && $0.isProtected }.count
 
-        // Easy: count photos that can be deleted (total - 1 per group)
-        let easyPhotoCount = easyGroups.reduce(0) { $0 + max(0, $1.photos.count - 1) }
-        let similarPhotoCount = similarGroups.reduce(0) { $0 + max(0, $1.photos.count - 1) }
+        // Count photos that can be deleted (every photo that is not a keeper)
+        let easyPhotoCount = easyGroups.reduce(0) { $0 + $1.photos.count - $1.keepers.count }
+        let similarPhotoCount = similarGroups.reduce(0) { $0 + $1.photos.count - $1.keepers.count }
         let similarGroupCount = similarGroups.count
 
         // Calculate potential savings (sum of all deletable photo sizes)

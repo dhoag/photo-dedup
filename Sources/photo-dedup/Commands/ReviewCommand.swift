@@ -234,8 +234,7 @@ struct ReviewCommand: AsyncParsableCommand {
         photoDict: [String: Photo]
     ) -> [GroupMember] {
         members.sorted { lhs, rhs in
-            if lhs.isKeeper { return true }
-            if rhs.isKeeper { return false }
+            if lhs.isKeeper != rhs.isKeeper { return lhs.isKeeper }
             let lhsScore = photoDict[lhs.photoId]?.qualityScore ?? 0
             let rhsScore = photoDict[rhs.photoId]?.qualityScore ?? 0
             return lhsScore > rhsScore
